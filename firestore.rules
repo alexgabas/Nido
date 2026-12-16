@@ -1082,7 +1082,7 @@ service cloud.firestore {
           && isValidRecurring(incoming(), hid)
           && incoming().createdAt == existing().createdAt
           && (
-            incoming().diff(existing()).affectedKeys().hasOnly(['concept', 'category', 'amount', 'frequency', 'dayOfMonth', 'startMonth', 'splitRule', 'splitOverride', 'paidByDefault', 'active', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['concept', 'category', 'amount', 'frequency', 'dayOfMonth', 'startMonth', 'renewalDate', 'splitRule', 'splitOverride', 'paidByDefault', 'active', 'updatedAt'])
             || (
               incoming().diff(existing()).affectedKeys().hasOnly(['skippedMonths', 'updatedAt'])
               && isValidSingleSkippedMonthChange(hid, existing(), incoming())
