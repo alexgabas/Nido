@@ -37,6 +37,7 @@ interface ShoppingPasteListPanelProps {
   onClose: () => void;
   mercadonaEntries: readonly PreindexedMercadonaEntry[];
   mercadonaUnavailable?: boolean;
+  initialRawText?: string | null;
 }
 
 interface EditablePasteRow extends PastedShoppingDraftRow {
@@ -60,6 +61,7 @@ export const ShoppingPasteListPanel: React.FC<ShoppingPasteListPanelProps> = ({
   onClose,
   mercadonaEntries,
   mercadonaUnavailable = false,
+  initialRawText = null,
 }) => {
   const {
     householdId,
@@ -72,7 +74,13 @@ export const ShoppingPasteListPanel: React.FC<ShoppingPasteListPanelProps> = ({
   } = useNido();
 
   const [step, setStep] = useState<'input' | 'review'>('input');
-  const [rawInput, setRawInput] = useState('');
+  const [rawInput, setRawInput] = useState(() => initialRawText ?? '');
+  React.useEffect(() => {
+    if (initialRawText && initialRawText.trim().length > 0) {
+      setRawInput(initialRawText);
+      setStep('input');
+    }
+  }, [initialRawText]);
   const [rows, setRows] = useState<EditablePasteRow[]>([]);
   const [hadCheckedMarkers, setHadCheckedMarkers] = useState(false);
   const [truncatedCount, setTruncatedCount] = useState(0);

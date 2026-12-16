@@ -11,6 +11,9 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
+        strategies: 'injectManifest',
+        srcDir: 'src',
+        filename: 'sw.ts',
         registerType: 'prompt',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
@@ -66,11 +69,32 @@ export default defineConfig(() => {
               url: '/?tab=mensual',
               icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
             },
+            {
+              name: 'Sincronizar CSV',
+              short_name: 'CSV Banco',
+              description: 'Importar movimientos desde Revolut u otro banco',
+              url: '/?action=sync-csv',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
           ],
+          share_target: {
+            action: '/share-target',
+            method: 'POST',
+            enctype: 'multipart/form-data',
+            params: {
+              title: 'title',
+              text: 'text',
+              url: 'url',
+              files: [
+                {
+                  name: 'csv_file',
+                  accept: ['text/csv', 'text/plain', '.csv', 'application/vnd.ms-excel'],
+                },
+              ],
+            },
+          },
         },
-      workbox: {
-        cleanupOutdatedCaches: true,
-        navigateFallbackDenylist: [/^\/assets\//, /^\/data\//],
+      injectManifest: {
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
         globIgnores: [
@@ -78,59 +102,6 @@ export default defineConfig(() => {
           '**/html2canvas-*.js',
           '**/purify.es-*.js',
           '**/index.es-*.js',
-        ],
-        runtimeCaching: [
-          {
-            urlPattern: /\/assets\/(pdfExport|html2canvas|purify\.es|index\.es)-.*\.js(\?.*)?$/i,
-            handler: 'CacheFirst',
-            options: {
-              cacheName: 'nido-pdf-module-v1',
-              matchOptions: {
-                ignoreSearch: true,
-              },
-              expiration: {
-                maxEntries: 10,
-                maxAgeSeconds: 60 * 60 * 24 * 90,
-              },
-              cacheableResponse: { statuses: [200] },
-            },
-          },
-          {
-            urlPattern: /\/data\/mercadona-catalog.*\.json$/i,
-            handler: 'CacheFirst',
-            options: {
-              cacheName: 'nido-mercadona-catalog-v1',
-              expiration: {
-                maxEntries: 3,
-                maxAgeSeconds: 60 * 60 * 24 * 90,
-              },
-              cacheableResponse: { statuses: [200] },
-            },
-          },
-          {
-            urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-            handler: 'CacheFirst',
-            options: {
-              cacheName: 'google-fonts-cache',
-              expiration: {
-                maxEntries: 10,
-                maxAgeSeconds: 60 * 60 * 24 * 365,
-              },
-              cacheableResponse: { statuses: [0, 200] },
-            },
-          },
-          {
-            urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-            handler: 'CacheFirst',
-            options: {
-              cacheName: 'gstatic-fonts-cache',
-              expiration: {
-                maxEntries: 10,
-                maxAgeSeconds: 60 * 60 * 24 * 365,
-              },
-              cacheableResponse: { statuses: [0, 200] },
-            },
-          },
         ],
       },
       devOptions: {
@@ -157,6 +128,28 @@ export default defineConfig(() => {
       '@': path.resolve(import.meta.dirname, '.'),
     },
   },
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'firebase-vendor',
+                test: /node_modules[\\/]@?firebase/,
+              },
+              {
+                name: 'react-vendor',
+                test: /node_modules[\\/](react|react-dom|scheduler)/,
+              },
+              {
+                name: 'ui-vendor',
+                test: /node_modules[\\/](lucide-react|motion|framer-motion)/,
+              },
+            ],
+          },
+        },
+      },
+    },
     server: {
       allowedHosts: true as const,
       hmr: process.env.DISABLE_HMR !== 'true',

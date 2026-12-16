@@ -158,6 +158,47 @@ export function buildRecurringIcsCalendar(
         eventsCount += 1;
       }
     }
+
+    // Renovaciones / fin de permanencia dentro de los próximos 18 meses
+    const [fromY, fromM] = fromMonthKey.split('-').map(Number);
+    const fromBoundISO = `${fromMonthKey}-01`;
+    const horizonDate = new Date(fromY, (fromM || 1) - 1 + 18, 28);
+    const maxHorizonISO = formatLocalDateISO(horizonDate);
+    for (const rec of recurring) {
+      if (!rec.active) continue;
+      const rDate = typeof rec.renewalDate === 'string' ? rec.renewalDate.trim() : '';
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(rDate)) continue;
+      if (rDate < fromBoundISO || rDate > maxHorizonISO) continue;
+      const dtStart = rDate.replace(/-/g, '');
+      const dtEnd = addOneLocalDayCompact(rDate);
+      const safeRecId = rec.id.replace(/[^a-zA-Z0-9_-]/g, '_') || 'rec';
+      const uid = `nido-renewal-${safeRecId}-${rDate}@nido.local`;
+      const catLabel =
+        categoryLabels?.[rec.category] ||
+        EXPENSE_CATEGORY_LABELS[rec.category] ||
+        rec.category ||
+        'Otros';
+      lines.push(
+        'BEGIN:VEVENT',
+        `UID:${uid}`,
+        `DTSTAMP:${dtStamp}`,
+        `DTSTART;VALUE=DATE:${dtStart}`,
+        `DTEND;VALUE=DATE:${dtEnd}`,
+        `SUMMARY:${escapeIcsText(`Renovación / permanencia: ${rec.concept}`)}`,
+        `DESCRIPTION:${escapeIcsText(
+          `Hogar: ${householdName || 'Nido'}\nCategoría: ${catLabel}\nImporte actual: ${formatEUR(rec.amount)}\nRevisa condiciones o cancela antes de la fecha.`
+        )}`,
+        `CATEGORIES:${escapeIcsText(catLabel)}`,
+        'TRANSP:TRANSPARENT',
+        'BEGIN:VALARM',
+        'ACTION:DISPLAY',
+        'TRIGGER:-P30D',
+        `DESCRIPTION:${escapeIcsText(`Falta 1 mes para renovación/permanencia de ${rec.concept}`)}`,
+        'END:VALARM',
+        'END:VEVENT'
+      );
+      eventsCount += 1;
+    }
   }
 
   lines.push('END:VCALENDAR');

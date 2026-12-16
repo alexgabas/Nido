@@ -7,6 +7,7 @@ import {
   CalendarClock,
   CalendarDays,
   CheckCircle2,
+  FileSpreadsheet,
   History,
   Package,
   PackageCheck,
@@ -62,6 +63,11 @@ import { shouldShowPreviousMonthCloseReminder } from '../domain/guidedMonthClose
 import { computeMonthlyPlanSummary } from '../domain/monthlyPlanning';
 import { isMudanzaCompleted } from '../domain/mudanzaStage';
 import {
+  CSV_SYNC_UPDATED_EVENT,
+  daysSinceLastCsvSync,
+  loadLastCsvSyncDate,
+} from '../domain/revolutCsvSync';
+import {
   evaluateMonthlySavingsPlan,
   resolveEffectiveMonthSavingsPlan,
 } from '../domain/savingsPlan';
@@ -91,6 +97,7 @@ export const InicioView: React.FC = () => {
     navigateToMensualFromAskNido,
     openHabitualSetupInAvanzado,
     openGuidedMonthClose,
+    openCsvImportModal,
     currentMonthBudget,
     recurring,
     currentMonthTransactions,
@@ -126,6 +133,16 @@ export const InicioView: React.FC = () => {
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
   const [askNidoOpen, setAskNidoOpen] = useState(false);
   const [dismissedCloseReminderMonth, setDismissedCloseReminderMonth] = useState<string | null>(null);
+  const [lastCsvSyncISO, setLastCsvSyncISO] = useState<string | null>(() =>
+    loadLastCsvSyncDate(householdId)
+  );
+
+  useEffect(() => {
+    setLastCsvSyncISO(loadLastCsvSyncDate(householdId));
+    const onCsvUpdated = () => setLastCsvSyncISO(loadLastCsvSyncDate(householdId));
+    window.addEventListener(CSV_SYNC_UPDATED_EVENT, onCsvUpdated);
+    return () => window.removeEventListener(CSV_SYNC_UPDATED_EVENT, onCsvUpdated);
+  }, [householdId]);
 
   useEffect(() => {
     if (isDemoMode || !household?.id) return;
@@ -974,6 +991,7 @@ export const InicioView: React.FC = () => {
   // ─── MODO SENCILLO ──────────────────────────────────────────────────────────
   if (uiMode === 'sencillo') {
     const viewerName = currentMember?.displayName?.trim() || memberA?.displayName?.trim() || '';
+    const csvDaysAgo = daysSinceLastCsvSync(lastCsvSyncISO, todayISO);
     const spendExceeded =
       monthlyPlanSummary.hasAnyBudget &&
       monthlyPlanSummary.budgetCoverage === 'complete' &&
@@ -990,19 +1008,51 @@ export const InicioView: React.FC = () => {
               {viewerName ? `Hola, ${viewerName}` : 'Resumen del hogar'}
             </h1>
           </div>
-          <button
-            type="button"
-            onClick={() => setAskNidoOpen(true)}
-            className="min-h-[42px] px-3 rounded-xl border border-[#0E5A64]/30 bg-white dark:bg-[#132025] text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:bg-[#0E5A64]/5 inline-flex items-center gap-1.5 shrink-0"
-          >
-            <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span>Preguntar</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => openCsvImportModal()}
+              title="Sincronizar extracto CSV de Revolut"
+              className="min-h-[42px] px-3 rounded-xl border border-[#0E5A64]/30 bg-white dark:bg-[#132025] text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:bg-[#0E5A64]/5 inline-flex items-center gap-1.5 shrink-0"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+              <span>CSV</span>
+              {csvDaysAgo !== null && csvDaysAgo >= 7 && (
+                <span
+                  className="w-2 h-2 rounded-full bg-amber-500"
+                  aria-label="Sincronización CSV pendiente"
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setAskNidoOpen(true)}
+              className="min-h-[42px] px-3 rounded-xl border border-[#0E5A64]/30 bg-white dark:bg-[#132025] text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:bg-[#0E5A64]/5 inline-flex items-center gap-1.5 shrink-0"
+            >
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span>Preguntar</span>
+            </button>
+          </div>
         </header>
 
         {partnerMissingBanner}
         {shoppingCleanupBanner}
         {previousMonthCloseBanner}
+        {csvDaysAgo !== null && csvDaysAgo >= 7 && (
+          <button
+            type="button"
+            onClick={() => openCsvImportModal()}
+            className="w-full rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 px-4 py-2.5 flex items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200 hover:bg-amber-100/70 dark:hover:bg-amber-950/50 transition-colors"
+          >
+            <span className="inline-flex items-center gap-2 font-medium text-left">
+              <FileSpreadsheet className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-300" />
+              <span>
+                Último CSV hace {csvDaysAgo} días · Sube el extracto de Revolut para poner todo al día sin duplicados.
+              </span>
+            </span>
+            <span className="font-bold shrink-0 text-[#0E5A64] dark:text-[#5EEAD4]">Subir CSV</span>
+          </button>
+        )}
 
         {/* Block 1 (Above the fold): Combined Monthly Spend + Couple Balance Hero */}
         <section
@@ -1296,6 +1346,7 @@ export const InicioView: React.FC = () => {
   }
 
   // ─── MODO AVANZADO ──────────────────────────────────────────────────────────
+  const csvDaysAgo = daysSinceLastCsvSync(lastCsvSyncISO, todayISO);
   const upcomingInAvisosIds = new Set(upcoming3Days.map((c) => c.recurringId));
   const nonDuplicateUpcomingCharges = upcomingCharges.filter(
     (c) => !upcomingInAvisosIds.has(c.recurringId)
@@ -1314,19 +1365,53 @@ export const InicioView: React.FC = () => {
             {memberB ? ` y ${memberB.displayName}` : ' (esperando pareja)'}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setAskNidoOpen(true)}
-          className="min-h-[42px] px-3.5 rounded-xl border border-[#0E5A64]/30 bg-white dark:bg-[#132025] text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:bg-[#0E5A64]/5 inline-flex items-center gap-1.5 shrink-0"
-        >
-          <Sparkles className="w-3.5 h-3.5 shrink-0" />
-          <span>Preguntar a Nido</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => openCsvImportModal()}
+            title="Sincronizar extracto CSV de Revolut"
+            className="min-h-[42px] px-3 rounded-xl border border-[#0E5A64]/30 bg-white dark:bg-[#132025] text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:bg-[#0E5A64]/5 inline-flex items-center gap-1.5 shrink-0"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Sincronizar CSV</span>
+            <span className="sm:hidden">CSV</span>
+            {csvDaysAgo !== null && csvDaysAgo >= 7 && (
+              <span
+                className="w-2 h-2 rounded-full bg-amber-500"
+                aria-label="Sincronización CSV pendiente"
+              />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setAskNidoOpen(true)}
+            className="min-h-[42px] px-3.5 rounded-xl border border-[#0E5A64]/30 bg-white dark:bg-[#132025] text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:bg-[#0E5A64]/5 inline-flex items-center gap-1.5 shrink-0"
+          >
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Preguntar a Nido</span>
+            <span className="sm:hidden">Preguntar</span>
+          </button>
+        </div>
       </div>
 
       {partnerMissingBanner}
       {shoppingCleanupBanner}
       {previousMonthCloseBanner}
+      {csvDaysAgo !== null && csvDaysAgo >= 7 && (
+        <button
+          type="button"
+          onClick={() => openCsvImportModal()}
+          className="w-full rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 px-4 py-2.5 flex items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200 hover:bg-amber-100/70 dark:hover:bg-amber-950/50 transition-colors"
+        >
+          <span className="inline-flex items-center gap-2 font-medium text-left">
+            <FileSpreadsheet className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-300" />
+            <span>
+              Último extracto CSV hace {csvDaysAgo} días · Sube el extracto de Revolut para actualizar sin duplicados.
+            </span>
+          </span>
+          <span className="font-bold shrink-0 text-[#0E5A64] dark:text-[#5EEAD4]">Subir CSV</span>
+        </button>
+      )}
 
       {/* 3 Big KPI Cards */}
       <section aria-label="Cifras principales" className="grid grid-cols-1 md:grid-cols-3 gap-4">

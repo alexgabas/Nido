@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { ArrowUpDown, Check, CheckCircle2, Lock, Pencil, Search, Trash2, X } from 'lucide-react';
+import { ArrowUpDown, Check, CheckCircle2, Copy, Lock, Pencil, Search, Trash2, X } from 'lucide-react';
 import { CategoryTag } from '../CategoryTag';
 import { useNido } from '../../context/NidoContext';
 import { isTransactionPendingChargeConfirmation } from '../../domain/accountBalances';
 import { clampSplitPct, formatDateES, formatEUR, formatMonthLabelES } from '../../domain/finance';
+import { extractTagsFromNotes, stripTagsFromNotes } from '../../domain/tags';
 import {
   COMMON_ACCOUNT_ID,
   type ExpenseCategory,
@@ -45,6 +46,8 @@ interface TransactionsTableSectionProps {
     }
   ) => Promise<boolean>;
   onOpenEditModal: (tx: Transaction) => void;
+  onDuplicate?: (tx: Transaction) => void;
+  onTagClick?: (tag: string) => void;
   onDeleteRequest: (tx: Transaction) => void;
   onConfirmTransactionCharge?: (tx: Transaction) => Promise<void>;
   highlightedTxId?: string | null;
@@ -72,6 +75,8 @@ export const TransactionsTableSection: React.FC<TransactionsTableSectionProps> =
   onBulkDeleteRequest,
   onSaveInlineEdit,
   onOpenEditModal,
+  onDuplicate,
+  onTagClick,
   onDeleteRequest,
   onConfirmTransactionCharge,
   highlightedTxId,
@@ -252,11 +257,33 @@ export const TransactionsTableSection: React.FC<TransactionsTableSectionProps> =
                             </>
                           )}
                         </div>
-                        {tx.notes && (
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
-                            {tx.notes}
-                          </p>
-                        )}
+                        {(() => {
+                          const tags = extractTagsFromNotes(tx.notes);
+                          const plainNotes = stripTagsFromNotes(tx.notes);
+                          return (
+                            <>
+                              {tags.length > 0 && (
+                                <div className="flex flex-wrap gap-1 pt-0.5">
+                                  {tags.map((tag) => (
+                                    <button
+                                      key={tag}
+                                      type="button"
+                                      onClick={() => onTagClick?.(tag)}
+                                      className="px-1.5 py-0.5 rounded-md bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4] text-[10px] font-semibold hover:bg-[#0E5A64]/20"
+                                    >
+                                      #{tag}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                              {plainNotes && (
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
+                                  {plainNotes}
+                                </p>
+                              )}
+                            </>
+                          );
+                        })()}
                       </div>
                     </div>
                     <span className="font-mono-num text-sm font-bold text-[#0F1F24] dark:text-[#F0F5F6] whitespace-nowrap shrink-0">
@@ -288,6 +315,17 @@ export const TransactionsTableSection: React.FC<TransactionsTableSectionProps> =
                             </span>
                           </button>
                         )}
+                      {!tx.isSettlement && onDuplicate && (
+                        <button
+                          type="button"
+                          aria-label={`Duplicar ${tx.concept}`}
+                          onClick={() => onDuplicate(tx)}
+                          className="min-h-[38px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Duplicar</span>
+                        </button>
+                      )}
                       {!tx.isSettlement && (
                         <button
                           type="button"
@@ -439,11 +477,33 @@ export const TransactionsTableSection: React.FC<TransactionsTableSectionProps> =
                               </span>
                             )}
                           </div>
-                          {tx.notes && (
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[220px]">
-                              {tx.notes}
-                            </p>
-                          )}
+                          {(() => {
+                            const tags = extractTagsFromNotes(tx.notes);
+                            const plainNotes = stripTagsFromNotes(tx.notes);
+                            return (
+                              <>
+                                {tags.length > 0 && (
+                                  <div className="flex flex-wrap gap-1 pt-0.5">
+                                    {tags.map((tag) => (
+                                      <button
+                                        key={tag}
+                                        type="button"
+                                        onClick={() => onTagClick?.(tag)}
+                                        className="px-1.5 py-0.5 rounded-md bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4] text-[10px] font-semibold hover:bg-[#0E5A64]/20"
+                                      >
+                                        #{tag}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                                {plainNotes && (
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[220px]">
+                                    {plainNotes}
+                                  </p>
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
                       )}
                     </td>
@@ -578,6 +638,20 @@ export const TransactionsTableSection: React.FC<TransactionsTableSectionProps> =
                                   </span>
                                 </button>
                               )}
+                            {!tx.isSettlement && onDuplicate && (
+                              <button
+                                type="button"
+                                aria-label={`Duplicar ${tx.concept}`}
+                                title="Duplicar gasto"
+                                onClick={() => {
+                                  setInlineEditId(null);
+                                  onDuplicate(tx);
+                                }}
+                                className="min-h-[44px] min-w-[44px] rounded-lg inline-flex items-center justify-center text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              >
+                                <Copy className="w-4 h-4" />
+                              </button>
+                            )}
                             {!tx.isSettlement && (
                               <button
                                 type="button"

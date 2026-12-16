@@ -63,6 +63,7 @@ export const RecurringTemplateModal: React.FC<RecurringTemplateModalProps> = ({
   const [frequency, setFrequency] = useState<RecurrenceFrequency>('mensual');
   const [day, setDay] = useState('1');
   const [startMonth, setStartMonth] = useState('');
+  const [renewalDate, setRenewalDate] = useState('');
   const [paidBy, setPaidBy] = useState<string>(COMMON_ACCOUNT_ID);
   const [splitSelection, setSplitSelection] = useState<TemplateSplitSelection>('category');
   const [legacySplitOverride, setLegacySplitOverride] = useState<number | null>(null);
@@ -84,6 +85,7 @@ export const RecurringTemplateModal: React.FC<RecurringTemplateModalProps> = ({
     } else {
       setStartMonth('');
     }
+    setRenewalDate(editingRec?.renewalDate ?? '');
     setPaidBy(editingRec?.paidByDefault ?? COMMON_ACCOUNT_ID);
     if (
       editingRec &&
@@ -167,6 +169,11 @@ export const RecurringTemplateModal: React.FC<RecurringTemplateModalProps> = ({
       setError('Elige el mes de inicio/referencia para calcular cuándo toca este gasto periódico.');
       return;
     }
+    const cleanRenewal = renewalDate.trim();
+    if (cleanRenewal !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(cleanRenewal)) {
+      setError('La fecha de renovación debe tener formato válido.');
+      return;
+    }
 
     const keepLegacyOverride =
       splitSelection === 'legacy_override' && legacySplitOverride !== null;
@@ -188,6 +195,7 @@ export const RecurringTemplateModal: React.FC<RecurringTemplateModalProps> = ({
         frequency,
         dayOfMonth: parsedDay,
         startMonth: cleanStartMonth,
+        renewalDate: cleanRenewal,
         splitOverride,
         splitRule,
         paidByDefault: paidBy,
@@ -349,6 +357,32 @@ export const RecurringTemplateModal: React.FC<RecurringTemplateModalProps> = ({
                 <span>Confirma este mes para saber qué meses toca generarlo y mostrarlo en el calendario.</span>
               </p>
             )}
+          </div>
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label htmlFor="rec-renewal-date" className="block text-xs font-medium">
+                Renovación / fin de permanencia (opcional)
+              </label>
+              {renewalDate && (
+                <button
+                  type="button"
+                  onClick={() => setRenewalDate('')}
+                  className="text-[11px] font-semibold text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 underline"
+                >
+                  Quitar fecha
+                </button>
+              )}
+            </div>
+            <input
+              id="rec-renewal-date"
+              type="date"
+              value={renewalDate}
+              onChange={(e) => setRenewalDate(e.target.value)}
+              className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+            />
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+              Útil para fibra, seguros o alquiler: recibirás aviso 30 días antes en Telegram y al exportar (.ics).
+            </p>
           </div>
           <div>
             <label htmlFor="rec-paid-by" className="block text-xs font-medium mb-1">

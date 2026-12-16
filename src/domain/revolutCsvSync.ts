@@ -4,12 +4,14 @@ import {
   type AccountMovement,
   type AccountMovementAccount,
   type AccountMovementOrigin,
+  type AccountOpeningBalance,
   type CsvCategoryKeywords,
   type CustomCategory,
   type ExpenseCategory,
   type HouseholdMember,
   type Transaction,
 } from '../types/nido';
+import { isDateIncludedAfterOpening } from './accountBalances';
 import {
   classifyBankRowState,
   guessStatementColumnMapping,
@@ -24,7 +26,7 @@ import {
   parseBankDateToISO,
   type CsvDelimiter,
 } from './csvImport';
-import { roundCents, toCents } from './finance';
+import { fromCents, roundCents, toCents } from './finance';
 
 export type BankSyncActionKind =
   | 'expense'
@@ -93,6 +95,7 @@ export interface BankSyncRow {
   transferPairRowIndex: number | null;
   transferFrom: AccountMovementAccount | null;
   transferTo: AccountMovementAccount | null;
+  appliedAlias: boolean;
   error: string | null;
 }
 
@@ -362,6 +365,7 @@ export interface BuildBankSyncPlanInput {
   memberA?: HouseholdMember | null;
   memberB?: HouseholdMember | null;
   cardOwnerMemory?: Record<string, string>;
+  merchantAliasMemory?: Record<string, string>;
 }
 
 /**
@@ -383,6 +387,7 @@ export function buildBankSyncPlan(input: BuildBankSyncPlanInput): ParsedBankSync
     memberA = null,
     memberB = null,
     cardOwnerMemory = {},
+    merchantAliasMemory = {},
   } = input;
 
   const { delimiter, matrix } = parseStatementCsvLocally(rawText, explicitDelimiter);
@@ -463,7 +468,11 @@ export function buildBankSyncPlan(input: BuildBankSyncPlanInput): ParsedBankSync
     const monthKey = dateISO ? dateISO.slice(0, 7) : null;
 
     const rawConcept = repairUtf8Mojibake(cols[mapping.conceptIndex] ?? '').trim();
-    const concept = rawConcept.slice(0, MAX_LENGTHS.concept);
+    const cleanedConcept = cleanRawBankConcept(rawConcept);
+    const aliasKey = normalizeMerchantAliasKey(rawConcept);
+    const aliasValue = aliasKey ? (merchantAliasMemory?.[aliasKey] ?? '').trim() : '';
+    const concept = (aliasValue || cleanedConcept || rawConcept).slice(0, MAX_LENGTHS.concept);
+    const appliedAlias = Boolean(aliasValue);
     const rawAmount = cols[mapping.amountIndex] ?? '';
     const signedAmount = parseBankAmount(rawAmount);
     const rawFee = mapping.feeIndex !== null ? (cols[mapping.feeIndex] ?? '') : '';
@@ -553,6 +562,7 @@ export function buildBankSyncPlan(input: BuildBankSyncPlanInput): ParsedBankSync
       transferPairRowIndex: null,
       transferFrom: null,
       transferTo: null,
+      appliedAlias,
       error,
     };
 
@@ -583,7 +593,7 @@ export function buildBankSyncPlan(input: BuildBankSyncPlanInput): ParsedBankSync
           if (usedTxIds.has(tx.id)) continue;
           if (toCents(tx.amount) !== amountCents) continue;
           const sameDate = tx.date === dateISO || (startedDateISO !== null && tx.date === startedDateISO);
-          if (sameDate && conceptsHaveOverlap(tx.concept, concept)) {
+          if (sameDate && (conceptsHaveOverlap(tx.concept, concept) || conceptsHaveOverlap(tx.concept, rawConcept))) {
             return { tx, detail: 'Ya registrado en Nido' };
           }
         }
@@ -592,7 +602,7 @@ export function buildBankSyncPlan(input: BuildBankSyncPlanInput): ParsedBankSync
           if (usedTxIds.has(tx.id)) continue;
           if (toCents(tx.amount) !== amountCents) continue;
           const dDiff = Math.min(daysBetweenISO(tx.date, dateISO), daysBetweenISO(tx.date, startedDateISO));
-          if (dDiff <= 2 && conceptsHaveOverlap(tx.concept, concept)) {
+          if (dDiff <= 2 && (conceptsHaveOverlap(tx.concept, concept) || conceptsHaveOverlap(tx.concept, rawConcept))) {
             return { tx, detail: `Ya registrado en Nido (${tx.date})` };
           }
         }
@@ -779,5 +789,332 @@ export function buildBankSyncPlan(input: BuildBankSyncPlanInput): ParsedBankSync
     rows,
     latestBalances,
     counts,
+  };
+}
+
+export const CSV_SYNC_UPDATED_EVENT = 'nido:csv-sync-updated';
+
+function getLastCsvSyncStorageKey(householdId?: string | null): string {
+  const safeId = (householdId || 'demo').trim() || 'demo';
+  return `nido_last_csv_sync_v1_${safeId}`;
+}
+
+function getMerchantAliasStorageKey(householdId?: string | null): string {
+  const safeId = (householdId || 'demo').trim() || 'demo';
+  return `nido_csv_merchant_aliases_v1_${safeId}`;
+}
+
+function isSimpleISODate(val: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(val);
+}
+
+function formatTodayLocalISO(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function loadLastCsvSyncDate(householdId?: string | null): string | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(getLastCsvSyncStorageKey(householdId));
+    if (!raw) return null;
+    const trimmed = raw.trim();
+    if (isSimpleISODate(trimmed)) return trimmed;
+    const parsed = JSON.parse(trimmed) as { dateISO?: unknown } | null;
+    if (parsed && typeof parsed.dateISO === 'string' && isSimpleISODate(parsed.dateISO)) {
+      return parsed.dateISO;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastCsvSyncDate(householdId?: string | null, dateISO?: string): string {
+  const target = dateISO && isSimpleISODate(dateISO) ? dateISO : formatTodayLocalISO();
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(getLastCsvSyncStorageKey(householdId), target);
+      window.dispatchEvent(
+        new CustomEvent(CSV_SYNC_UPDATED_EVENT, {
+          detail: { householdId: householdId || 'demo', dateISO: target },
+        })
+      );
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+  return target;
+}
+
+export function daysSinceLastCsvSync(
+  lastSyncISO: string | null | undefined,
+  todayISO: string = formatTodayLocalISO()
+): number | null {
+  if (!lastSyncISO || !isSimpleISODate(lastSyncISO) || !isSimpleISODate(todayISO)) return null;
+  const [y1, m1, d1] = lastSyncISO.split('-').map(Number);
+  const [y2, m2, d2] = todayISO.split('-').map(Number);
+  const utc1 = Date.UTC(y1, m1 - 1, d1);
+  const utc2 = Date.UTC(y2, m2 - 1, d2);
+  return Math.round((utc2 - utc1) / 86400000);
+}
+
+const CARD_PREFIX_RE =
+  /^(?:pago\s+con\s+tarjeta(?:\s+en)?|compra\s+con\s+tarjeta(?:\s+en)?|compra\s+en|cargo\s+tarjeta(?:\s+en)?|card\s+payment(?:\s+at)?|tpv)\s+/i;
+
+const TRAILING_COUNTRY_RE = /\s+(?:ES|IE|NL|DE|FR|GB|US|PT|IT|LU)$/i;
+
+export function cleanRawBankConcept(rawConcept: string): string {
+  let cleaned = repairUtf8Mojibake(rawConcept).replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  cleaned = cleaned.replace(CARD_PREFIX_RE, '').trim();
+  cleaned = cleaned.replace(TRAILING_COUNTRY_RE, '').trim();
+  cleaned = cleaned.replace(/([^\s*])\*[A-Z0-9]{2,}$/i, '$1').trim();
+  cleaned = cleaned.replace(/\s+#\d{2,}$/, '').trim();
+  if (!cleaned) return repairUtf8Mojibake(rawConcept).trim().slice(0, MAX_LENGTHS.concept);
+
+  const letters = cleaned.replace(/[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/g, '');
+  const upperLetters = letters.replace(/[^A-ZÁÉÍÓÚÜÑ]/g, '');
+  if (letters.length >= 4 && upperLetters.length / letters.length >= 0.85) {
+    const keepUpper = new Set(['S.A.', 'S.L.', 'ATM', 'TPV', 'BIZUM', 'IKEA', 'KFC', 'ZARA', 'H&M']);
+    const smallLower = new Set(['de', 'del', 'la', 'las', 'el', 'los', 'en', 'y', 'a', 'con', 'por', 'para', 'al']);
+    cleaned = cleaned
+      .split(' ')
+      .map((word, idx) => {
+        if (keepUpper.has(word.toUpperCase())) return word.toUpperCase();
+        const lower = word.toLocaleLowerCase('es-ES');
+        if (idx > 0 && smallLower.has(lower)) return lower;
+        if (/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(lower)) return lower;
+        return lower.charAt(0).toLocaleUpperCase('es-ES') + lower.slice(1);
+      })
+      .join(' ');
+  }
+  return cleaned.slice(0, MAX_LENGTHS.concept);
+}
+
+export function normalizeMerchantAliasKey(rawConcept: string): string {
+  const preCleaned = repairUtf8Mojibake(rawConcept)
+    .replace(CARD_PREFIX_RE, '')
+    .replace(TRAILING_COUNTRY_RE, '')
+    .replace(/([^\s*])\*[A-Z0-9]{2,}$/i, '$1')
+    .trim();
+
+  const normalized = (preCleaned || repairUtf8Mojibake(rawConcept))
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/#\d+/g, ' ')
+    .replace(/\b\d{3,}\b/g, ' ')
+    .replace(/[^a-z0-9.]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (normalized) return normalized.slice(0, 80);
+  return repairUtf8Mojibake(rawConcept)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+}
+
+export function loadMerchantAliasMemory(householdId?: string | null): Record<string, string> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(getMerchantAliasStorageKey(householdId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const result: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof k === 'string' && typeof v === 'string') {
+        const cleanK = k.trim();
+        const cleanV = v.trim().slice(0, MAX_LENGTHS.concept);
+        if (cleanK && cleanV) result[cleanK] = cleanV;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export function saveMerchantAliasMemory(
+  householdId: string | null | undefined,
+  updates: Record<string, string>
+): Record<string, string> {
+  const existing = loadMerchantAliasMemory(householdId);
+  const next: Record<string, string> = { ...existing };
+  for (const [rawKey, rawVal] of Object.entries(updates)) {
+    const key = normalizeMerchantAliasKey(rawKey) || rawKey.trim().toLowerCase();
+    const val = rawVal.trim().slice(0, MAX_LENGTHS.concept);
+    if (!key) continue;
+    if (!val) {
+      delete next[key];
+    } else {
+      next[key] = val;
+    }
+  }
+  const entries = Object.entries(next);
+  const bounded =
+    entries.length > 250 ? Object.fromEntries(entries.slice(entries.length - 250)) : next;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(getMerchantAliasStorageKey(householdId), JSON.stringify(bounded));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+  return bounded;
+}
+
+export interface ProjectedAccountBalanceComparison {
+  account: AccountMovementAccount;
+  snapshot: BankBalanceSnapshot;
+  hasOpeningBalance: boolean;
+  openingReferenceDate: string | null;
+  nidoBalanceAtSnapshotDate: number | null;
+  selectedDelta: number;
+  projectedBalance: number | null;
+  difference: number | null;
+  includedSelectedCount: number;
+  ignoredAfterSnapshotCount: number;
+  ignoredBeforeOpeningCount: number;
+}
+
+export function computeProjectedBalanceAfterSync(params: {
+  account: AccountMovementAccount;
+  snapshot: BankBalanceSnapshot | null | undefined;
+  openingBalance: AccountOpeningBalance | null | undefined;
+  existingTransactions: readonly Transaction[];
+  existingAccountMovements: readonly AccountMovement[];
+  rows: readonly BankSyncRow[];
+  selectedIndices: ReadonlySet<number>;
+}): ProjectedAccountBalanceComparison | null {
+  const {
+    account,
+    snapshot,
+    openingBalance,
+    existingTransactions,
+    existingAccountMovements,
+    rows,
+    selectedIndices,
+  } = params;
+
+  if (!snapshot) return null;
+
+  const opening =
+    openingBalance &&
+    typeof openingBalance.referenceDate === 'string' &&
+    isSimpleISODate(openingBalance.referenceDate) &&
+    Number.isFinite(Number(openingBalance.amount)) &&
+    Number(openingBalance.amount) >= 0
+      ? openingBalance
+      : null;
+
+  if (!opening) {
+    return {
+      account,
+      snapshot,
+      hasOpeningBalance: false,
+      openingReferenceDate: null,
+      nidoBalanceAtSnapshotDate: null,
+      selectedDelta: 0,
+      projectedBalance: null,
+      difference: null,
+      includedSelectedCount: 0,
+      ignoredAfterSnapshotCount: 0,
+      ignoredBeforeOpeningCount: 0,
+    };
+  }
+
+  let balanceCents = toCents(Number(opening.amount) || 0);
+
+  for (const m of existingAccountMovements) {
+    if (m.account !== account) continue;
+    if (!m.date || m.date > snapshot.dateISO) continue;
+    if (!isDateIncludedAfterOpening(m.date, opening)) continue;
+    const cents = Math.max(0, toCents(Number(m.amount) || 0));
+    if (m.kind === 'aportacion') balanceCents += cents;
+    else if (m.kind === 'retirada') balanceCents -= cents;
+  }
+
+  if (account === COMMON_ACCOUNT_ID) {
+    for (const tx of existingTransactions) {
+      if (tx.isPrivate || tx.isSettlement || tx.category === 'liquidacion') continue;
+      if (tx.paidBy !== COMMON_ACCOUNT_ID) continue;
+      if (tx.recurringId && tx.chargeConfirmed === false) continue;
+      if (!tx.date || tx.date > snapshot.dateISO) continue;
+      if (!isDateIncludedAfterOpening(tx.date, opening)) continue;
+      const cents = Math.max(0, toCents(Number(tx.amount) || 0));
+      balanceCents -= cents;
+    }
+  }
+
+  let selectedDeltaCents = 0;
+  let includedSelectedCount = 0;
+  let ignoredAfterSnapshotCount = 0;
+  let ignoredBeforeOpeningCount = 0;
+
+  for (const row of rows) {
+    if (!selectedIndices.has(row.rowIndex) || row.status !== 'new') continue;
+    let deltaCentsForAccount = 0;
+
+    if (row.action === 'transfer') {
+      if (row.transferFrom === account) {
+        deltaCentsForAccount = -row.amountCents;
+      } else if (row.transferTo === account) {
+        deltaCentsForAccount = row.amountCents;
+      } else {
+        continue;
+      }
+    } else {
+      if (row.account !== account) continue;
+      if (row.action === 'contribution') {
+        deltaCentsForAccount = row.amountCents;
+      } else if (
+        row.action === 'withdrawal' ||
+        row.action === 'expense' ||
+        row.action === 'confirm_scheduled'
+      ) {
+        deltaCentsForAccount = -row.amountCents;
+      }
+    }
+
+    if (!row.dateISO) continue;
+    if (row.dateISO > snapshot.dateISO) {
+      ignoredAfterSnapshotCount += 1;
+      continue;
+    }
+    if (!isDateIncludedAfterOpening(row.dateISO, opening)) {
+      ignoredBeforeOpeningCount += 1;
+      continue;
+    }
+
+    selectedDeltaCents += deltaCentsForAccount;
+    includedSelectedCount += 1;
+  }
+
+  const nidoBalanceAtSnapshotDate = fromCents(balanceCents);
+  const selectedDelta = fromCents(selectedDeltaCents);
+  const projectedBalance = fromCents(balanceCents + selectedDeltaCents);
+  const difference = roundCents(projectedBalance - snapshot.balance);
+
+  return {
+    account,
+    snapshot,
+    hasOpeningBalance: true,
+    openingReferenceDate: opening.referenceDate,
+    nidoBalanceAtSnapshotDate,
+    selectedDelta,
+    projectedBalance,
+    difference,
+    includedSelectedCount,
+    ignoredAfterSnapshotCount,
+    ignoredBeforeOpeningCount,
   };
 }

@@ -3,9 +3,12 @@ import { AlertCircle, CalendarClock, CalendarPlus, Pencil, Plus, Trash2 } from '
 import { useNido } from '../../context/NidoContext';
 import { resolveExpenseSplit } from '../../domain/expenseSplitRules';
 import {
+  formatDateES,
   formatEUR,
   formatMonthLabelES,
+  getTodayLocalISO,
   isRecurringTemplatePending,
+  localDaysBetween,
   monthlyEquivalent,
 } from '../../domain/finance';
 import { FREQUENCY_LABELS } from '../../domain/presets';
@@ -135,6 +138,11 @@ export const RecurringTemplatesSection: React.FC<RecurringTemplatesSectionProps>
                 {activeTemplates.map((rec) => {
                   const equiv = monthlyEquivalent(rec.amount, rec.frequency);
                   const missingRef = isRecurringMissingStartMonth(rec);
+                  const todayISO = getTodayLocalISO();
+                  const renewalDays =
+                    rec.renewalDate && /^\d{4}-\d{2}-\d{2}$/.test(rec.renewalDate)
+                      ? localDaysBetween(todayISO, rec.renewalDate)
+                      : null;
                   const resolvedSplit = resolveExpenseSplit({
                     categoryId: rec.category,
                     recurring: rec,
@@ -154,6 +162,17 @@ export const RecurringTemplatesSection: React.FC<RecurringTemplatesSectionProps>
                           <p className="text-sm font-semibold truncate">
                             Día {rec.dayOfMonth} · {rec.concept}
                           </p>
+                          {rec.renewalDate && /^\d{4}-\d{2}-\d{2}$/.test(rec.renewalDate) && (
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                                renewalDays !== null && renewalDays >= 0 && renewalDays <= 45
+                                  ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              Renueva {formatDateES(rec.renewalDate)}
+                            </span>
+                          )}
                           {missingRef && (
                             <button
                               type="button"

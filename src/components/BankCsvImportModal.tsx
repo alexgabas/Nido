@@ -4,15 +4,18 @@ import {
   ArrowDownCircle,
   ArrowLeftRight,
   ArrowUpCircle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
   FileSpreadsheet,
   Lock,
+  Pencil,
   ReceiptText,
   Settings2,
   Sparkles,
+  Tag,
   Upload,
   X,
 } from 'lucide-react';
@@ -31,15 +34,26 @@ import { formatDateES, formatEUR } from '../domain/finance';
 import { DEFAULT_CSV_KEYWORDS, EXPENSE_CATEGORY_LABELS } from '../domain/presets';
 import {
   buildBankSyncPlan,
+  computeProjectedBalanceAfterSync,
   loadCardOwnerMemory,
+  loadMerchantAliasMemory,
+  normalizeMerchantAliasKey,
   saveCardOwnerMemory,
+  saveLastCsvSyncDate,
+  saveMerchantAliasMemory,
   type BankSyncRow,
   type RevolutSyncMapping,
 } from '../domain/revolutCsvSync';
+import {
+  collectHouseholdTags,
+  composeNotesWithTags,
+  normalizeTagSlug,
+} from '../domain/tags';
 import type { BankCsvImportItem } from '../repositories/HouseholdRepository';
 import { toUserFriendlyErrorMessage } from '../services/firebase';
 import {
   COMMON_ACCOUNT_ID,
+  MAX_LENGTHS,
   type AccountMovementAccount,
   type AccountMovementOrigin,
   type CsvCategoryKeywords,
@@ -52,12 +66,18 @@ interface BankCsvImportModalProps {
   onClose: () => void;
   onImported?: (count: number) => void;
   initialAccount?: AccountMovementAccount;
+  initialCsvText?: string;
+  initialFileName?: string;
 }
+
+type RowSplitOverride = 'rule' | '50_50' | 'only_a' | 'only_b';
 
 interface RowOverride {
   selected?: boolean;
   category?: ExpenseCategory;
   isPrivate?: boolean;
+  splitOverride?: RowSplitOverride;
+  conceptOverride?: string;
   contributorOrigin?: AccountMovementOrigin;
   contributorUid?: string;
 }
@@ -69,6 +89,8 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
   onClose,
   onImported,
   initialAccount = COMMON_ACCOUNT_ID,
+  initialCsvText,
+  initialFileName,
 }) => {
   const {
     household,
@@ -97,6 +119,11 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
   const [defaultPaidBy, setDefaultPaidBy] = useState<string>(COMMON_ACCOUNT_ID);
   const [rowOverrides, setRowOverrides] = useState<Record<number, RowOverride>>({});
   const [cardOwnerMemory, setCardOwnerMemory] = useState<Record<string, string>>({});
+  const [merchantAliasMemory, setMerchantAliasMemory] = useState<Record<string, string>>({});
+  const [batchTagInput, setBatchTagInput] = useState('');
+  const [editingConceptRow, setEditingConceptRow] = useState<number | null>(null);
+  const [editingConceptDraft, setEditingConceptDraft] = useState('');
+  const [savingOpeningAccount, setSavingOpeningAccount] = useState<AccountMovementAccount | null>(null);
 
   // Advanced collapsible panels
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -122,6 +149,7 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
   const hasPartner = Boolean(memberB && memberB.uid !== memberA?.uid);
   const nameA = memberA?.displayName?.split(' ')[0] || 'Persona 1';
   const nameB = memberB?.displayName?.split(' ')[0] || 'Persona 2';
+  const existingTags = useMemo(() => collectHouseholdTags(historyTx).slice(0, 6), [historyTx]);
 
   useEffect(() => {
     if (!open) return;
@@ -131,7 +159,19 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
     setKeywordPrompt(null);
     setDefaultPaidBy(COMMON_ACCOUNT_ID);
     setCardOwnerMemory(loadCardOwnerMemory(householdId));
-  }, [open, household?.csvKeywords, customCategories, householdId]);
+    setMerchantAliasMemory(loadMerchantAliasMemory(householdId));
+    setBatchTagInput('');
+    setEditingConceptRow(null);
+    setEditingConceptDraft('');
+    if (initialCsvText && initialCsvText.trim().length > 0) {
+      setFileName(initialFileName ?? 'extracto.csv');
+      setDelimiterOverride(undefined);
+      setMappingOverride({});
+      setProductFilter('ALL');
+      setViewFilter('pending_apply');
+      setRawText(initialCsvText);
+    }
+  }, [open, household?.csvKeywords, customCategories, householdId, initialCsvText, initialFileName]);
 
   useEffect(() => {
     if (!open) return;
@@ -185,6 +225,7 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
         memberA,
         memberB,
         cardOwnerMemory,
+        merchantAliasMemory,
       }),
     [
       rawText,
@@ -199,6 +240,7 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
       memberA,
       memberB,
       cardOwnerMemory,
+      merchantAliasMemory,
     ]
   );
 
@@ -224,12 +266,20 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
     return row.status === 'new';
   };
 
+  const getRowConcept = (row: BankSyncRow): string => {
+    return (rowOverrides[row.rowIndex]?.conceptOverride ?? row.concept).trim() || row.concept;
+  };
+
   const getRowCategory = (row: BankSyncRow): ExpenseCategory => {
     return rowOverrides[row.rowIndex]?.category ?? row.suggestedCategory ?? 'otros';
   };
 
   const getRowPrivate = (row: BankSyncRow): boolean => {
     return Boolean(rowOverrides[row.rowIndex]?.isPrivate);
+  };
+
+  const getRowSplitOverride = (row: BankSyncRow): RowSplitOverride => {
+    return rowOverrides[row.rowIndex]?.splitOverride ?? 'rule';
   };
 
   const getRowContributor = (
@@ -455,11 +505,84 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
     });
   };
 
+  const handleSaveInlineAlias = (row: BankSyncRow) => {
+    const cleanName = editingConceptDraft.trim().slice(0, MAX_LENGTHS.concept);
+    if (!cleanName) {
+      setEditingConceptRow(null);
+      setEditingConceptDraft('');
+      return;
+    }
+    const key = normalizeMerchantAliasKey(row.rawConcept);
+    if (householdId && key) {
+      const updated = saveMerchantAliasMemory(householdId, { [row.rawConcept]: cleanName });
+      setMerchantAliasMemory(updated);
+      showToast(`Comercio recordado: «${cleanName}»`);
+    } else {
+      setRowOverrides((prev) => ({
+        ...prev,
+        [row.rowIndex]: { ...prev[row.rowIndex], conceptOverride: cleanName },
+      }));
+    }
+    setEditingConceptRow(null);
+    setEditingConceptDraft('');
+  };
+
+  const handleSetOpeningFromSnapshot = async (
+    account: AccountMovementAccount,
+    balance: number,
+    dateISO: string
+  ) => {
+    if (!householdId || !currentUserProfile || savingOpeningAccount) return;
+    setSavingOpeningAccount(account);
+    setError(null);
+    try {
+      const payload = {
+        amount: Math.max(0, Math.round(balance * 100) / 100),
+        referenceDate: dateISO,
+        sameDayPolicy: 'included_in_opening' as const,
+      };
+      if (account === COMMON_ACCOUNT_ID) {
+        await repo.saveCommonAccountOpeningBalance(householdId, payload, currentUserProfile);
+      } else {
+        await repo.saveSavingsAccountOpeningBalance(householdId, payload, currentUserProfile);
+      }
+      showToast(
+        `Saldo inicial de ${account === COMMON_ACCOUNT_ID ? 'Cuenta común' : 'Cuenta de ahorro'} fijado en ${formatEUR(balance)} (${formatDateES(dateISO)})`
+      );
+    } catch (err) {
+      setError(toUserFriendlyErrorMessage(err, 'No se pudo fijar el saldo inicial.'));
+    } finally {
+      setSavingOpeningAccount(null);
+    }
+  };
+
+  const selectedRowSet = new Set(selectedRows.map((r) => r.rowIndex));
+  const projectedBalances = ([COMMON_ACCOUNT_ID, 'ahorro'] as const)
+    .map((acc) => {
+      const snap = plan.latestBalances[acc];
+      if (!snap) return null;
+      const opening =
+        acc === COMMON_ACCOUNT_ID
+          ? household?.commonAccountOpeningBalance
+          : household?.savingsAccountOpeningBalance;
+      return computeProjectedBalanceAfterSync({
+        account: acc,
+        snapshot: snap,
+        openingBalance: opening,
+        existingTransactions: historyTx,
+        existingAccountMovements: accountMovements,
+        rows: plan.rows,
+        selectedIndices: selectedRowSet,
+      });
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
+
   const handleApplySelected = async () => {
     if (!householdId || !currentUserProfile || selectedRows.length === 0) return;
     setImporting(true);
     setError(null);
     try {
+      const batchTagSlug = normalizeTagSlug(batchTagInput);
       const expenseItems: BankCsvImportItem[] = [];
       let confirmedCount = 0;
       let contributionCount = 0;
@@ -468,10 +591,12 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
 
       for (const row of selectedRows) {
         if (!row.dateISO || !row.monthKey) continue;
+        const rowConcept = getRowConcept(row);
 
         if (row.action === 'expense') {
           const isPrivate = getRowPrivate(row);
           const category = getRowCategory(row);
+          const splitOverride = getRowSplitOverride(row);
           const resolvedSplit = resolveExpenseSplit({
             categoryId: category,
             expenseSplitRules: household?.expenseSplitRules ?? null,
@@ -479,17 +604,31 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
             incomeConfig: household?.incomeConfig ?? null,
             fallbackHouseholdSplitPctA: effectiveSplitPctA,
           });
+          let finalSplitPctA = resolvedSplit.splitPctA;
+          if (isPrivate) {
+            finalSplitPctA = memberA?.uid === currentUserProfile.uid ? 100 : 0;
+          } else if (splitOverride === '50_50') {
+            finalSplitPctA = 50;
+          } else if (splitOverride === 'only_a') {
+            finalSplitPctA = 100;
+          } else if (splitOverride === 'only_b') {
+            finalSplitPctA = 0;
+          }
           const effectivePayer = isPrivate ? currentUserProfile.uid : defaultPaidBy;
+          const baseNote = plan.isRevolutFormat
+            ? 'Sincronizado desde CSV Revolut'
+            : 'Importado desde CSV bancario';
+          const finalNotes = batchTagSlug ? composeNotesWithTags(baseNote, [batchTagSlug]) : baseNote;
           expenseItems.push({
             date: row.dateISO,
             monthKey: row.monthKey,
-            concept: row.concept,
+            concept: rowConcept,
             amount: row.absAmount,
             category,
             paidBy: effectivePayer,
-            splitPctA: isPrivate ? (memberA?.uid === currentUserProfile.uid ? 100 : 0) : resolvedSplit.splitPctA,
+            splitPctA: finalSplitPctA,
             isPrivate,
-            notes: plan.isRevolutFormat ? 'Sincronizado desde CSV Revolut' : 'Importado desde CSV bancario',
+            notes: finalNotes,
           });
         } else if (row.action === 'confirm_scheduled' && row.scheduledMatch) {
           const originalTx = historyTx.find((t) => t.id === row.scheduledMatch!.txId);
@@ -525,7 +664,7 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
               date: row.dateISO,
               contributorOrigin: contributor.origin,
               contributorUid: contributor.origin === 'other' ? '' : contributor.uid || currentUserProfile.uid,
-              note: row.concept,
+              note: rowConcept,
             },
             currentUserProfile
           );
@@ -540,7 +679,7 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
               date: row.dateISO,
               contributorOrigin: 'member',
               contributorUid: currentUserProfile.uid,
-              note: row.concept,
+              note: rowConcept,
             },
             currentUserProfile
           );
@@ -553,7 +692,7 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
               toAccount: row.transferTo,
               amount: row.absAmount,
               date: row.dateISO,
-              note: row.concept,
+              note: rowConcept,
             },
             currentUserProfile
           );
@@ -569,6 +708,8 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
           currentUserProfile
         );
       }
+
+      saveLastCsvSyncDate(householdId);
 
       const totalApplied =
         importedExpenses + confirmedCount + contributionCount + withdrawalCount + transferCount;
@@ -796,21 +937,112 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
                   )}
                 </div>
 
-                {/* Latest Revolut balance snapshots */}
-                {Object.values(plan.latestBalances).length > 0 && (
-                  <div className="flex flex-wrap gap-3 text-xs text-slate-600 dark:text-slate-300 pt-1 border-t border-slate-200/70 dark:border-slate-800">
-                    {Object.values(plan.latestBalances).map((snap) =>
-                      snap ? (
-                        <span key={snap.account} className="tabular-nums">
-                          Saldo en extracto ({snap.productLabel} · {formatDateES(snap.dateISO)}):{' '}
-                          <strong className="font-mono-num text-[#0F1F24] dark:text-[#F0F5F6]">
-                            {formatEUR(snap.balance)}
-                          </strong>
-                        </span>
-                      ) : null
-                    )}
+                {/* Projected balance comparison vs Revolut Saldo */}
+                {projectedBalances.length > 0 && (
+                  <div className="space-y-2 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                    {projectedBalances.map((comp) => {
+                      const isMatch =
+                        comp.difference !== null && Math.abs(comp.difference) < 0.005;
+                      const accountLabel =
+                        comp.account === COMMON_ACCOUNT_ID ? 'Cuenta común' : 'Cuenta de ahorro';
+                      return (
+                        <div
+                          key={comp.account}
+                          className="rounded-xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="space-y-0.5 min-w-0">
+                            <p className="font-semibold text-[#0F1F24] dark:text-[#F0F5F6] tabular-nums">
+                              {comp.snapshot.productLabel} ({accountLabel}) · {formatDateES(comp.snapshot.dateISO)}
+                            </p>
+                            {comp.hasOpeningBalance && comp.projectedBalance !== null ? (
+                              <p className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                                Nido tras aplicar:{' '}
+                                <strong className="font-mono-num text-[#0F1F24] dark:text-[#F0F5F6]">
+                                  {formatEUR(comp.projectedBalance)}
+                                </strong>{' '}
+                                vs banco{' '}
+                                <strong className="font-mono-num text-[#0F1F24] dark:text-[#F0F5F6]">
+                                  {formatEUR(comp.snapshot.balance)}
+                                </strong>
+                              </p>
+                            ) : (
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                Saldo en extracto:{' '}
+                                <strong className="font-mono-num text-[#0F1F24] dark:text-[#F0F5F6]">
+                                  {formatEUR(comp.snapshot.balance)}
+                                </strong>{' '}
+                                (sin saldo inicial en Nido)
+                              </p>
+                            )}
+                          </div>
+                          {comp.hasOpeningBalance && comp.difference !== null ? (
+                            <span
+                              className={`px-2.5 py-1 rounded-lg font-bold tabular-nums shrink-0 ${
+                                isMatch
+                                  ? 'bg-emerald-100 dark:bg-emerald-950/50 text-[#15803D] dark:text-[#4ADE80]'
+                                  : 'bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300'
+                              }`}
+                            >
+                              {isMatch
+                                ? 'Cuadra al céntimo'
+                                : `Diferencia: ${comp.difference > 0 ? '+' : ''}${formatEUR(comp.difference)}`}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={savingOpeningAccount !== null}
+                              onClick={() =>
+                                void handleSetOpeningFromSnapshot(
+                                  comp.account,
+                                  comp.snapshot.balance,
+                                  comp.snapshot.dateISO
+                                )
+                              }
+                              className="min-h-[34px] px-2.5 rounded-lg bg-[#0E5A64]/12 hover:bg-[#0E5A64]/20 text-[#0E5A64] dark:text-[#5EEAD4] font-semibold text-xs shrink-0 disabled:opacity-50"
+                            >
+                              {savingOpeningAccount === comp.account
+                                ? 'Guardando...'
+                                : 'Usar como saldo inicial'}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
+
+                {/* Batch #tag input for trip/project expenses */}
+                <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center gap-2 text-xs">
+                  <label
+                    htmlFor="csv-batch-tag"
+                    className="inline-flex items-center gap-1 font-semibold text-slate-600 dark:text-slate-300 shrink-0"
+                  >
+                    <Tag className="w-3.5 h-3.5 text-[#0E5A64] dark:text-[#5EEAD4]" />
+                    <span>Etiqueta opcional al lote:</span>
+                  </label>
+                  <input
+                    id="csv-batch-tag"
+                    type="text"
+                    value={batchTagInput}
+                    onChange={(e) => setBatchTagInput(e.target.value)}
+                    placeholder="#viaje-roma, #obra..."
+                    className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs w-44"
+                  />
+                  {existingTags.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {existingTags.slice(0, 4).map((tag) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => setBatchTagInput(`#${tag}`)}
+                          className="px-2 py-0.5 rounded-md bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-[#0E5A64]/50"
+                        >
+                          #{tag}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Filter bar: View filter + Product filter + Advanced toggle */}
@@ -1050,7 +1282,7 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
 
               {/* Rows list */}
               {visibleRows.length === 0 ? (
-                <div className="rounded-2xl bg-[#F6F8F8] dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 p-6 text-center space-y-1.5">
+                <div className="rounded-2xl bg-[#F6F8F8] dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 p-6 text-center space-y-2.5">
                   <CheckCircle2 className="w-7 h-7 text-[#15803D] dark:text-[#4ADE80] mx-auto" />
                   <p className="text-sm font-bold text-[#0F1F24] dark:text-[#F0F5F6]">
                     {viewFilter === 'pending_apply'
@@ -1058,9 +1290,22 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
                       : 'No hay filas en este filtro.'}
                   </p>
                   {viewFilter === 'pending_apply' && plan.counts.alreadyInNido > 0 && (
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Se han detectado {plan.counts.alreadyInNido} movimientos que ya estaban registrados en Nido y se han omitido para evitar duplicados.
-                    </p>
+                    <>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Se han detectado {plan.counts.alreadyInNido} movimientos que ya estaban registrados en Nido y se han omitido para evitar duplicados.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          saveLastCsvSyncDate(householdId);
+                          showToast('Sincronización CSV marcada al día');
+                          onClose();
+                        }}
+                        className="min-h-[38px] px-3.5 rounded-xl border border-[#0E5A64]/30 bg-white dark:bg-[#132025] text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:bg-[#0E5A64]/5"
+                      >
+                        Marcar extracto como revisado hoy
+                      </button>
+                    </>
                   )}
                 </div>
               ) : (
@@ -1093,6 +1338,8 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
                       const dis = isRowDisabled(row);
                       const checked = getRowSelected(row);
                       const contributor = getRowContributor(row);
+                      const rowConcept = getRowConcept(row);
+                      const isEditingConcept = editingConceptRow === row.rowIndex;
                       const isPositive = (row.signedAmount ?? 0) > 0;
 
                       return (
@@ -1109,7 +1356,7 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
                           <div className="flex items-start gap-2.5">
                             <input
                               type="checkbox"
-                              aria-label={`Seleccionar ${row.concept}`}
+                              aria-label={`Seleccionar ${rowConcept}`}
                               disabled={dis.disabled}
                               checked={checked}
                               onChange={(e) =>
@@ -1126,10 +1373,69 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
 
                             <div className="min-w-0 flex-1 space-y-1">
                               <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="min-w-0">
-                                  <p className="text-sm font-semibold text-[#0F1F24] dark:text-[#F0F5F6] truncate">
-                                    {row.concept || 'Sin concepto'}
-                                  </p>
+                                <div className="min-w-0 flex-1">
+                                  {isEditingConcept ? (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <input
+                                        type="text"
+                                        aria-label="Editar nombre limpio y guardar alias"
+                                        maxLength={MAX_LENGTHS.concept}
+                                        value={editingConceptDraft}
+                                        onChange={(e) => setEditingConceptDraft(e.target.value)}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') {
+                                            e.preventDefault();
+                                            handleSaveInlineAlias(row);
+                                          } else if (e.key === 'Escape') {
+                                            setEditingConceptRow(null);
+                                          }
+                                        }}
+                                        placeholder="Nombre limpio para Nido"
+                                        className="min-h-[34px] px-2.5 rounded-lg border border-[#0E5A64] bg-white dark:bg-slate-900 text-xs font-semibold flex-1 min-w-[160px]"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSaveInlineAlias(row)}
+                                        className="min-h-[34px] px-2.5 rounded-lg bg-[#0E5A64] text-white text-xs font-semibold inline-flex items-center gap-1"
+                                      >
+                                        <Check className="w-3.5 h-3.5" />
+                                        <span>Recordar alias</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        aria-label="Cancelar edición de nombre"
+                                        onClick={() => setEditingConceptRow(null)}
+                                        className="min-h-[34px] min-w-[34px] rounded-lg border border-slate-300 dark:border-slate-700 inline-flex items-center justify-center"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <p className="text-sm font-semibold text-[#0F1F24] dark:text-[#F0F5F6] truncate">
+                                        {rowConcept || 'Sin concepto'}
+                                      </p>
+                                      {row.appliedAlias && (
+                                        <span className="px-1.5 py-0.5 rounded bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4] text-[10px] font-semibold shrink-0">
+                                          Alias
+                                        </span>
+                                      )}
+                                      {!dis.disabled && (
+                                        <button
+                                          type="button"
+                                          aria-label={`Renombrar y recordar alias para ${rowConcept}`}
+                                          title="Renombrar comercio y recordar alias"
+                                          onClick={() => {
+                                            setEditingConceptRow(row.rowIndex);
+                                            setEditingConceptDraft(rowConcept);
+                                          }}
+                                          className="min-h-[28px] min-w-[28px] rounded-lg text-slate-400 hover:text-[#0E5A64] dark:hover:text-[#5EEAD4] inline-flex items-center justify-center shrink-0"
+                                        >
+                                          <Pencil className="w-3 h-3" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
                                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                                     {row.dateISO ? formatDateES(row.dateISO) : row.rawDate}
                                     {row.rawProduct ? ` · ${row.rawProduct}` : ''}
@@ -1166,7 +1472,7 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
                               {!dis.disabled && row.action === 'expense' && (
                                 <div className="flex flex-wrap items-center gap-2 pt-1">
                                   <select
-                                    aria-label={`Categoría para ${row.concept}`}
+                                    aria-label={`Categoría para ${rowConcept}`}
                                     value={getRowCategory(row)}
                                     onChange={(e) =>
                                       handleCategoryChange(row, e.target.value as ExpenseCategory)
@@ -1179,6 +1485,27 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
                                       </option>
                                     ))}
                                   </select>
+                                  {!getRowPrivate(row) && (
+                                    <select
+                                      aria-label={`Reparto para ${rowConcept}`}
+                                      value={getRowSplitOverride(row)}
+                                      onChange={(e) =>
+                                        setRowOverrides((prev) => ({
+                                          ...prev,
+                                          [row.rowIndex]: {
+                                            ...prev[row.rowIndex],
+                                            splitOverride: e.target.value as RowSplitOverride,
+                                          },
+                                        }))
+                                      }
+                                      className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                                    >
+                                      <option value="rule">Según reparto</option>
+                                      <option value="50_50">A medias (50/50)</option>
+                                      {memberA && <option value="only_a">Solo {nameA}</option>}
+                                      {hasPartner && memberB && <option value="only_b">Solo {nameB}</option>}
+                                    </select>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() =>

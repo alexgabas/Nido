@@ -108,6 +108,8 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
     resumingShoppingCheckout,
     resumePendingShoppingCheckout,
     dismissPendingCheckoutRecovery,
+    pendingSharedShoppingText,
+    consumePendingSharedShoppingText,
   } = useNido();
 
   const [newText, setNewText] = useState('');
@@ -124,7 +126,19 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
   );
   const [templatesViewOpen, setTemplatesViewOpen] = useState(false);
   const [pasteViewOpen, setPasteViewOpen] = useState(false);
+  const [sharedPasteText, setSharedPasteText] = useState<string | null>(null);
   const [customProductsOpen, setCustomProductsOpen] = useState(false);
+
+  useEffect(() => {
+    if (!open || !pendingSharedShoppingText) return;
+    const text = consumePendingSharedShoppingText();
+    if (text && text.trim().length > 0) {
+      setSharedPasteText(text);
+      setTemplatesViewOpen(false);
+      setCheckoutSnapshots(null);
+      setPasteViewOpen(true);
+    }
+  }, [open, pendingSharedShoppingText, consumePendingSharedShoppingText]);
 
   const [mercadonaCatalog, setMercadonaCatalog] = useState<LoadedMercadonaCatalog | null>(() =>
     getCachedMercadonaCatalogSync()
@@ -1184,9 +1198,13 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
             />
           ) : pasteViewOpen ? (
             <ShoppingPasteListPanel
-              onClose={() => setPasteViewOpen(false)}
+              onClose={() => {
+                setPasteViewOpen(false);
+                setSharedPasteText(null);
+              }}
               mercadonaEntries={mercadonaEntries}
               mercadonaUnavailable={Boolean(catalogError) && mercadonaEntries.length === 0}
+              initialRawText={sharedPasteText}
             />
           ) : (
             <>

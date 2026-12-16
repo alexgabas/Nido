@@ -456,6 +456,41 @@ export function getUpcomingChargesWithinDays(
   return alerts.sort((a, b) => a.daysUntil - b.daysUntil || a.dueDate.localeCompare(b.dueDate));
 }
 
+export interface UpcomingContractRenewal {
+  recurringId: string;
+  concept: string;
+  category: ExpenseCategory;
+  amount: number;
+  renewalDate: string;
+  daysUntil: number;
+}
+
+export function getUpcomingContractRenewals(
+  recurringList: RecurringExpense[],
+  todayISO: string,
+  withinDays = 45
+): UpcomingContractRenewal[] {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(todayISO)) return [];
+  const renewals: UpcomingContractRenewal[] = [];
+  for (const rec of recurringList) {
+    if (!rec.active) continue;
+    const rawDate = typeof rec.renewalDate === 'string' ? rec.renewalDate.trim() : '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) continue;
+    const daysUntil = localDaysBetween(todayISO, rawDate);
+    if (Number.isFinite(daysUntil) && daysUntil >= 0 && daysUntil <= withinDays) {
+      renewals.push({
+        recurringId: rec.id,
+        concept: rec.concept,
+        category: rec.category,
+        amount: rec.amount,
+        renewalDate: rawDate,
+        daysUntil,
+      });
+    }
+  }
+  return renewals.sort((a, b) => a.daysUntil - b.daysUntil || a.concept.localeCompare(b.concept, 'es'));
+}
+
 export type BudgetTrafficLight = 'sin_limite' | 'verde' | 'ambar' | 'rojo';
 
 export interface CategoryBudgetProgress {

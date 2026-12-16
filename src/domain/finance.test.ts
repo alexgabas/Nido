@@ -23,6 +23,7 @@ import {
   getCurrentMonthKeyLocal,
   getUpcomingCharges,
   getUpcomingChargesWithinDays,
+  getUpcomingContractRenewals,
   inferSplitChoice,
   isRecurringTemplatePending,
   monthlyEquivalent,
@@ -30,7 +31,24 @@ import {
   roundCents,
 } from './finance';
 import { DEFAULT_CSV_KEYWORDS } from './presets';
-import { buildBankSyncPlan } from './revolutCsvSync';
+import {
+  buildBankSyncPlan,
+  cleanRawBankConcept,
+  computeProjectedBalanceAfterSync,
+  normalizeMerchantAliasKey,
+} from './revolutCsvSync';
+import {
+  collectHouseholdTags,
+  composeNotesWithTags,
+  extractTagsFromNotes,
+  normalizeTagSlug,
+  stripTagsFromNotes,
+  summarizeExpensesByTag,
+} from './tags';
+import {
+  buildHouseholdTelegramDigest,
+  escapeTelegramHtml,
+} from './telegramAlerts';
 import {
   buildParsedBankRows,
   detectCsvDelimiter,
@@ -14132,6 +14150,434 @@ test('107. DemoHouseholdRepository.transferBetweenAccounts — traspaso atómico
 
   unsub();
 });
+
+test('108. tags — normalización, extracción, composición, recolección y resumen excluyendo privados y liquidaciones', () => {
+  assert.equal(normalizeTagSlug('  #Viaje a Roma / 2026! '), 'viaje-a-roma-2026');
+  assert.equal(normalizeTagSlug('a'), '');
+  assert.deepEqual(
+    extractTagsFromNotes('Cena centro #Viaje_Roma #cena-navidad #viaje_roma'),
+    ['viaje_roma', 'cena-navidad']
+  );
+  assert.equal(
+    stripTagsFromNotes('Cena centro #Viaje_Roma #cena-navidad'),
+    'Cena centro'
+  );
+  assert.equal(
+    composeNotesWithTags('Vuelo ida #vieja', ['escapada', 'Roma 26']),
+    'Vuelo ida #escapada #roma-26'
+  );
+
+  const longNote = 'x'.repeat(550);
+  const composedLong = composeNotesWithTags(longNote, ['reforma-bano']);
+  assert.ok(composedLong.length <= 500);
+  assert.ok(composedLong.endsWith('#reforma-bano'));
+
+  const baseTx = {
+    monthKey: '2026-12',
+    category: 'ocio' as const,
+    paidBy: 'cuenta_comun',
+    recurringId: null,
+    splitPctA: 50,
+    createdBy: 'u1',
+    createdAt: '2026-12-01T10:00:00.000Z',
+    updatedAt: '2026-12-01T10:00:00.000Z',
+  };
+
+  const txs = [
+    {
+      ...baseTx,
+      id: 't1',
+      concept: 'Hotel',
+      amount: 120.4,
+      date: '2026-12-05',
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: false,
+      notes: 'Centro #viaje-roma',
+    },
+    {
+      ...baseTx,
+      id: 't2',
+      concept: 'Vuelos',
+      amount: 80.6,
+      date: '2026-12-08',
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: false,
+      notes: '#viaje-roma',
+    },
+    {
+      ...baseTx,
+      id: 't3',
+      concept: 'Regalo secreto',
+      amount: 200,
+      date: '2026-12-09',
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: true,
+      notes: '#sorpresa #viaje-roma',
+    },
+    {
+      ...baseTx,
+      id: 't4',
+      concept: 'Ajuste',
+      amount: 50,
+      date: '2026-12-10',
+      isSettlement: true,
+      settlementTo: 'u2',
+      isPrivate: false,
+      notes: '#viaje-roma',
+    },
+  ];
+
+  const householdTags = collectHouseholdTags(txs);
+  assert.ok(householdTags.includes('viaje-roma'));
+
+  const summaries = summarizeExpensesByTag(txs);
+  assert.equal(summaries.length, 1);
+  assert.deepEqual(summaries[0], {
+    tag: 'viaje-roma',
+    total: 201,
+    count: 2,
+    latestDate: '2026-12-08',
+  });
+});
+
+test('109. revolutCsvSync (limpieza, alias sin duplicados, saldo proyectado) y renovaciones + .ics', () => {
+  assert.equal(
+    cleanRawBankConcept('PAGO CON TARJETA EN MERCADONA AVDA EUROPA*AB12 ES'),
+    'Mercadona Avda Europa'
+  );
+  assert.equal(normalizeMerchantAliasKey('Compra en MERCADONA #1042 ES'), 'mercadona');
+
+  const csvRaw = [
+    'Tipo,Producto,Fecha de inicio,Fecha de finalización,Descripción,Importe,Comisión,Divisa,State,Saldo',
+    'Pago con tarjeta,Actual,2026-12-09 10:00:00,2026-12-09 12:00:00,PAGO TARJETA MERCADONA #1024 ES,-45.50,0.00,EUR,COMPLETADO,1024.51',
+    'Pago con tarjeta,Actual,2026-12-04 09:00:00,2026-12-04 10:00:00,PAGO TARJETA AMAZON.ES*9X2Y,-29.99,0.00,EUR,COMPLETADO,1070.01',
+  ].join('\n');
+
+  const aliasKeyAmazon = normalizeMerchantAliasKey('PAGO TARJETA AMAZON.ES*9X2Y');
+  const aliasKeyMercadona = normalizeMerchantAliasKey('PAGO TARJETA MERCADONA #1024 ES');
+
+  const existingTx = [
+    {
+      id: 'tx_existing_amazon',
+      monthKey: '2026-12',
+      concept: 'Amazon.es',
+      category: 'casa' as const,
+      amount: 29.99,
+      date: '2026-12-04',
+      paidBy: 'cuenta_comun',
+      recurringId: null,
+      splitPctA: 50,
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: false,
+      createdBy: 'u1',
+      notes: '',
+      createdAt: '2026-12-04T10:00:00.000Z',
+      updatedAt: '2026-12-04T10:00:00.000Z',
+    },
+    {
+      id: 'tx_existing_prev',
+      monthKey: '2026-12',
+      concept: 'Luz',
+      category: 'suministros' as const,
+      amount: 100,
+      date: '2026-12-02',
+      paidBy: 'cuenta_comun',
+      recurringId: null,
+      splitPctA: 50,
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: false,
+      createdBy: 'u1',
+      notes: '',
+      createdAt: '2026-12-02T10:00:00.000Z',
+      updatedAt: '2026-12-02T10:00:00.000Z',
+    },
+  ];
+
+  const existingMovs = [
+    {
+      id: 'amv_1',
+      account: 'cuenta_comun' as const,
+      kind: 'aportacion' as const,
+      amount: 200,
+      date: '2026-12-03',
+      monthKey: '2026-12',
+      contributorOrigin: 'member' as const,
+      contributorUid: 'u1',
+      recordedByUid: 'u1',
+      note: '',
+      createdAt: '2026-12-03T10:00:00.000Z',
+      updatedAt: '2026-12-03T10:00:00.000Z',
+    },
+  ];
+
+  const syncPlan = buildBankSyncPlan({
+    rawText: csvRaw,
+    existingTransactions: existingTx,
+    existingAccountMovements: existingMovs,
+    keywordsMap: DEFAULT_CSV_KEYWORDS,
+    merchantAliasMemory: {
+      [aliasKeyMercadona]: 'Supermercado Mercadona',
+      [aliasKeyAmazon]: 'Paquete Regalito',
+    },
+  });
+
+  const mercadonaRow = syncPlan.rows.find((r) => r.rawConcept.includes('MERCADONA'));
+  const amazonRow = syncPlan.rows.find((r) => r.rawConcept.includes('AMAZON'));
+  assert.ok(mercadonaRow);
+  assert.ok(amazonRow);
+  assert.equal(mercadonaRow.appliedAlias, true);
+  assert.equal(mercadonaRow.concept, 'Supermercado Mercadona');
+  assert.equal(mercadonaRow.status, 'new');
+  // Aunque el alias diga "Paquete Regalito", el cruce con rawConcept detecta Amazon.es ya en Nido
+  assert.equal(amazonRow.status, 'already_in_nido');
+
+  const noOpening = computeProjectedBalanceAfterSync({
+    account: 'cuenta_comun',
+    snapshot: syncPlan.latestBalances.cuenta_comun,
+    openingBalance: null,
+    existingTransactions: existingTx,
+    existingAccountMovements: existingMovs,
+    rows: syncPlan.rows,
+    selectedIndices: new Set([mercadonaRow.rowIndex]),
+  });
+  assert.ok(noOpening);
+  assert.equal(noOpening.hasOpeningBalance, false);
+  assert.equal(noOpening.snapshot.balance, 1024.51);
+
+  const withOpening = computeProjectedBalanceAfterSync({
+    account: 'cuenta_comun',
+    snapshot: syncPlan.latestBalances.cuenta_comun,
+    openingBalance: {
+      amount: 1000,
+      referenceDate: '2026-12-01',
+      sameDayPolicy: 'included_in_opening',
+      configuredBy: 'u1',
+      configuredAt: '2026-12-01T08:00:00.000Z',
+    },
+    existingTransactions: existingTx,
+    existingAccountMovements: existingMovs,
+    rows: syncPlan.rows,
+    selectedIndices: new Set([mercadonaRow.rowIndex]),
+  });
+  assert.ok(withOpening);
+  assert.equal(withOpening.hasOpeningBalance, true);
+  assert.equal(withOpening.nidoBalanceAtSnapshotDate, 1070.01);
+  assert.equal(withOpening.projectedBalance, 1024.51);
+  assert.equal(withOpening.difference, 0);
+
+  const recurringSample = [
+    {
+      id: 'rec_net',
+      concept: 'Fibra Digi',
+      category: 'casa' as const,
+      amount: 25,
+      dayOfMonth: 5,
+      frequency: 'mensual' as const,
+      active: true,
+      startMonth: '2026-01',
+      splitOverride: null,
+      paidByDefault: 'cuenta_comun',
+      renewalDate: '2027-01-15',
+      createdAt: '2026-01-01T10:00:00.000Z',
+      updatedAt: '2026-01-01T10:00:00.000Z',
+    },
+    {
+      id: 'rec_inactive',
+      concept: 'Antiguo seguro',
+      category: 'casa' as const,
+      amount: 40,
+      dayOfMonth: 10,
+      frequency: 'mensual' as const,
+      active: false,
+      startMonth: '2026-01',
+      splitOverride: null,
+      paidByDefault: 'cuenta_comun',
+      renewalDate: '2026-12-20',
+      createdAt: '2026-01-01T10:00:00.000Z',
+      updatedAt: '2026-01-01T10:00:00.000Z',
+    },
+    {
+      id: 'rec_far',
+      concept: 'Seguro anual coche',
+      category: 'transporte' as const,
+      amount: 420,
+      dayOfMonth: 10,
+      frequency: 'anual' as const,
+      active: true,
+      startMonth: '2026-06',
+      splitOverride: null,
+      paidByDefault: 'cuenta_comun',
+      renewalDate: '2027-06-10',
+      createdAt: '2026-06-01T10:00:00.000Z',
+      updatedAt: '2026-06-01T10:00:00.000Z',
+    },
+  ];
+
+  const upcomingRen = getUpcomingContractRenewals(recurringSample, '2026-12-16', 45);
+  assert.equal(upcomingRen.length, 1);
+  assert.equal(upcomingRen[0].recurringId, 'rec_net');
+  assert.equal(upcomingRen[0].daysUntil, 30);
+
+  const ics = buildRecurringIcsCalendar({
+    householdName: 'Nido Test',
+    recurring: recurringSample,
+    fromMonthKey: '2026-12',
+    monthsHorizon: 1,
+    alarmDaysBefore: 1,
+    now: new Date('2026-12-16T08:00:00.000Z'),
+  });
+  assert.ok(ics.icsContent.includes('Renovación / permanencia:'));
+  assert.ok(ics.icsContent.includes('TRIGGER:-P30D'));
+});
+
+test('110. telegramAlerts — resumen diario, ventana 1-7, hitos de renovación, privacidad estricta y escape HTML', () => {
+  assert.equal(escapeTelegramHtml('A & B <C>'), 'A &amp; B &lt;C&gt;');
+
+  const household = {
+    name: 'Casa <A & B>',
+    settings: {
+      incomeA: 2000,
+      incomeB: 2000,
+      presetA: 50,
+      presetB: 50,
+      splitMode: 'preset' as const,
+      currency: 'EUR' as const,
+    },
+    incomeConfig: null,
+    expenseSplitRules: null,
+    commonAccountPlannedCategories: ['supermercado'],
+    commonAccountManualBalance: null,
+    savingsAccountOpeningBalance: null,
+    habitualSavingsPlan: {
+      monthlyAmount: 300,
+      priorityGoalIds: [],
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      updatedBy: 'u1',
+    },
+  };
+
+  const members = [
+    {
+      uid: 'u1',
+      displayName: 'Álex <Dev>',
+      photoURL: '',
+      role: 'member_a' as const,
+      uiMode: 'avanzado' as const,
+      joinedAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      uid: 'u2',
+      displayName: 'Marta',
+      photoURL: '',
+      role: 'member_b' as const,
+      uiMode: 'sencillo' as const,
+      joinedAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ];
+
+  const recurring = [
+    {
+      id: 'rec_alquiler',
+      concept: 'Alquiler <Centro>',
+      category: 'casa' as const,
+      amount: 900,
+      dayOfMonth: 7,
+      frequency: 'mensual' as const,
+      active: true,
+      startMonth: '2026-01',
+      splitOverride: null,
+      paidByDefault: 'cuenta_comun',
+      renewalDate: '2027-01-04',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ];
+
+  const txsWithPrivate = [
+    {
+      id: 'tx_priv',
+      monthKey: '2026-12',
+      concept: 'Anillo secreto <NOFILTRAR>',
+      category: 'otros' as const,
+      amount: 500,
+      date: '2026-12-04',
+      paidBy: 'u1',
+      recurringId: null,
+      splitPctA: 100,
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: true,
+      createdBy: 'u1',
+      notes: '#sorpresa',
+      createdAt: '2026-12-04T10:00:00.000Z',
+      updatedAt: '2026-12-04T10:00:00.000Z',
+    },
+  ];
+
+  // Día 5: ventana de aportaciones (1-7) + cobro en 2 días (día 7) + renovación a 30 días (2027-01-04)
+  const day5Digest = buildHouseholdTelegramDigest({
+    household,
+    members,
+    recurring,
+    transactions: txsWithPrivate,
+    todayISO: '2026-12-05',
+    lastTransactionDateISO: '2026-12-04',
+  });
+  assert.equal(day5Digest.shouldSend, true);
+  assert.ok(day5Digest.reasons.includes('upcoming_charges'));
+  assert.ok(day5Digest.reasons.includes('pending_contributions'));
+  assert.ok(day5Digest.reasons.includes('contract_renewals'));
+  assert.ok(day5Digest.htmlMessage.includes('Casa &lt;A &amp; B&gt;'));
+  assert.ok(day5Digest.htmlMessage.includes('Alquiler &lt;Centro&gt;'));
+  assert.ok(!day5Digest.htmlMessage.includes('NOFILTRAR'));
+
+  // Día 15: sin cobros próximos, fuera de ventana 1-7, renovación a 20 días (no es hito), CSV reciente -> silencio
+  const quietDayDigest = buildHouseholdTelegramDigest({
+    household,
+    members,
+    recurring,
+    transactions: txsWithPrivate,
+    todayISO: '2026-12-15',
+    lastTransactionDateISO: '2026-12-12',
+  });
+  assert.equal(quietDayDigest.shouldSend, false);
+  assert.equal(quietDayDigest.htmlMessage, '');
+
+  // Mismo día 15 pero con forceSend: true -> genera mensaje de prueba sin datos privados
+  const forcedTestDigest = buildHouseholdTelegramDigest({
+    household,
+    members,
+    recurring,
+    transactions: txsWithPrivate,
+    todayISO: '2026-12-15',
+    lastTransactionDateISO: '2026-12-12',
+    forceSend: true,
+  });
+  assert.equal(forcedTestDigest.shouldSend, true);
+  assert.ok(forcedTestDigest.htmlMessage.includes('Renovaciones / fin de permanencia'));
+  assert.ok(!forcedTestDigest.htmlMessage.includes('NOFILTRAR'));
+
+  // Día 16 con 12 días desde el último movimiento -> recuerda CSV
+  const staleCsvDigest = buildHouseholdTelegramDigest({
+    household,
+    members,
+    recurring: [],
+    transactions: [],
+    todayISO: '2026-12-16',
+    lastTransactionDateISO: '2026-12-04',
+  });
+  assert.equal(staleCsvDigest.shouldSend, true);
+  assert.ok(staleCsvDigest.reasons.includes('stale_csv'));
+  assert.equal(staleCsvDigest.itemCounts.staleCsvDays, 12);
+});
+
 
 
 

@@ -322,6 +322,7 @@ export interface RecurringExpense {
   dayOfMonth: number;
   startMonth?: string; // '' or 'YYYY-MM'
   skippedMonths?: string[]; // Meses 'YYYY-MM' donde esta plantilla no se produjo (sin desactivarla)
+  renewalDate?: string; // '' o 'YYYY-MM-DD' opcional (fin de permanencia / renovación contrato)
   splitRule?: RecurringSplitRule | null;
   splitOverride: number | null;
   paidByDefault: string; // uid | 'cuenta_comun'

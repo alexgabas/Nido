@@ -32,6 +32,10 @@ import {
   type ShoppingCheckoutItemSnapshot,
 } from '../domain/shoppingCheckout';
 import { usePwaUpdateBlock } from '../services/pwaUpdateGuard';
+import {
+  cleanShareTargetQueryParams,
+  consumePendingShareTargetPayload,
+} from '../services/shareTarget';
 import { annualBalanceSessionCache } from '../domain/annualBalance';
 import { globalSearchSessionCache } from '../domain/globalSearch';
 import { monthlyInsightsSessionCache } from '../domain/monthlyInsights';
@@ -175,6 +179,20 @@ interface NidoContextValue {
   contributionModalOptions: ContributionModalOptions | null;
   openContributionModal: (options?: ContributionModalOptions) => void;
   closeContributionModal: () => void;
+  csvImportModalOpen: boolean;
+  pendingCsvImportPayload: {
+    rawText?: string;
+    fileName?: string;
+    initialAccount?: AccountMovementAccount;
+  } | null;
+  openCsvImportModal: (payload?: {
+    rawText?: string;
+    fileName?: string;
+    initialAccount?: AccountMovementAccount;
+  }) => void;
+  closeCsvImportModal: () => void;
+  pendingSharedShoppingText: string | null;
+  consumePendingSharedShoppingText: () => string | null;
   shoppingOpen: boolean;
   setShoppingOpen: (open: boolean) => void;
   openShoppingList: () => void;
@@ -318,6 +336,18 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [contributionModalOpen, setContributionModalOpen] = useState(false);
   const [contributionModalOptions, setContributionModalOptions] =
     useState<ContributionModalOptions | null>(null);
+  const [csvImportModalOpen, setCsvImportModalOpen] = useState(false);
+  const [pendingCsvImportPayload, setPendingCsvImportPayload] = useState<{
+    rawText?: string;
+    fileName?: string;
+    initialAccount?: AccountMovementAccount;
+  } | null>(null);
+  const [pendingSharedShoppingText, setPendingSharedShoppingText] = useState<string | null>(null);
+  const pendingSharedShoppingTextRef = useRef<string | null>(null);
+  const setSharedShoppingTextSafe = useCallback((text: string | null) => {
+    pendingSharedShoppingTextRef.current = text;
+    setPendingSharedShoppingText(text);
+  }, []);
   const [shoppingOpen, setShoppingOpenState] = useState(false);
   const [pendingShoppingCleanupSnapshots, setPendingShoppingCleanupSnapshots] = useState<
     ShoppingCheckoutItemSnapshot[]
@@ -358,6 +388,7 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const url = new URL(window.location.href);
     url.searchParams.delete('action');
     url.searchParams.delete('open');
+    url.searchParams.delete('share_target');
     if (tab === 'inicio') {
       url.searchParams.delete('tab');
     } else {
@@ -442,6 +473,30 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const closeContributionModal = useCallback(() => {
     setContributionModalOpen(false);
     setContributionModalOptions(null);
+  }, []);
+
+  const openCsvImportModal = useCallback(
+    (payload?: {
+      rawText?: string;
+      fileName?: string;
+      initialAccount?: AccountMovementAccount;
+    }) => {
+      setPendingCsvImportPayload(payload ?? null);
+      setCsvImportModalOpen(true);
+    },
+    []
+  );
+
+  const closeCsvImportModal = useCallback(() => {
+    setCsvImportModalOpen(false);
+    setPendingCsvImportPayload(null);
+  }, []);
+
+  const consumePendingSharedShoppingText = useCallback(() => {
+    const text = pendingSharedShoppingTextRef.current;
+    pendingSharedShoppingTextRef.current = null;
+    setPendingSharedShoppingText(null);
+    return text;
   }, []);
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
@@ -910,7 +965,8 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
       effectiveTab === 'inicio' ||
       effectiveTab === 'mensual' ||
       effectiveTab === 'ahorros' ||
-      contributionModalOpen;
+      contributionModalOpen ||
+      csvImportModalOpen;
     if (!householdId || !viewerUid || !needed) {
       setAccountMovements([]);
       return;
@@ -920,7 +976,7 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
         toUserFriendlyErrorMessage(e, 'No se pudieron cargar los movimientos de las cuentas.')
       );
     return repo.subscribeAccountMovements(householdId, setAccountMovements, onErr);
-  }, [householdId, viewerUid, effectiveTab, contributionModalOpen, repo]);
+  }, [householdId, viewerUid, effectiveTab, contributionModalOpen, csvImportModalOpen, repo]);
 
   // 12b) Monthly savings plans (exclusively when Ahorros tab is active — zero reads from Inicio)
   useEffect(() => {
@@ -1512,12 +1568,86 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     pendingDeepLinkRef.current = null;
+    if (dl.action === 'sync-csv') {
+      openCsvImportModal();
+    }
     const resolved = resolveDeepLinkNavigation(dl, uiMode);
     if (resolved.openQuickExpense) {
       setQuickExpenseOpen(true);
     }
     navigateTab(resolved.targetTab ?? 'inicio', { replace: true });
-  }, [isDemoMode, authReady, householdId, household, members.length, uiMode, navigateTab, buildUrlForTab]);
+  }, [
+    isDemoMode,
+    authReady,
+    householdId,
+    household,
+    members.length,
+    uiMode,
+    navigateTab,
+    buildUrlForTab,
+    openCsvImportModal,
+  ]);
+
+  const handledShareTargetForHouseholdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isDemoMode && !authReady) return;
+    if (!householdId || !household || members.length === 0) return;
+
+    const searchParams =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const shareParam = searchParams?.get('share_target');
+    const urlTextParam = searchParams?.get('text');
+    const urlTitleParam = searchParams?.get('title');
+
+    if (!shareParam && !urlTextParam && !urlTitleParam && handledShareTargetForHouseholdRef.current === householdId) {
+      return;
+    }
+    handledShareTargetForHouseholdRef.current = householdId;
+
+    let cancelled = false;
+    void (async () => {
+      const payload = await consumePendingShareTargetPayload();
+      if (cancelled) return;
+      if (payload) {
+        if (payload.kind === 'csv') {
+          openCsvImportModal({ rawText: payload.csvText, fileName: payload.fileName });
+          showToast('Extracto CSV recibido para sincronizar');
+        } else if (payload.kind === 'text') {
+          setSharedShoppingTextSafe(payload.text);
+          navigateTab('compra', { replace: true });
+          showToast('Texto compartido listo para añadir a la compra');
+        }
+        cleanShareTargetQueryParams();
+        return;
+      }
+
+      if (shareParam === 'text' || urlTextParam || urlTitleParam) {
+        const fallbackText = [urlTitleParam, urlTextParam].filter(Boolean).join('\n').trim();
+        if (fallbackText) {
+          setSharedShoppingTextSafe(fallbackText);
+          navigateTab('compra', { replace: true });
+          showToast('Texto compartido listo para añadir a la compra');
+        }
+        cleanShareTargetQueryParams();
+      } else if (shareParam) {
+        cleanShareTargetQueryParams();
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isDemoMode,
+    authReady,
+    householdId,
+    household,
+    members.length,
+    openCsvImportModal,
+    setSharedShoppingTextSafe,
+    navigateTab,
+    showToast,
+  ]);
 
   // Keep local foreground notification settings reactive across AjustesView <-> NidoContext
   useEffect(() => {
@@ -1631,6 +1761,12 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
     contributionModalOptions,
     openContributionModal,
     closeContributionModal,
+    csvImportModalOpen,
+    pendingCsvImportPayload,
+    openCsvImportModal,
+    closeCsvImportModal,
+    pendingSharedShoppingText,
+    consumePendingSharedShoppingText,
     shoppingOpen,
     setShoppingOpen,
     openShoppingList,

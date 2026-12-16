@@ -591,7 +591,7 @@ service cloud.firestore {
 
     function isValidRecurring(data, hid) {
       return data.keys().hasAll(['concept', 'category', 'amount', 'frequency', 'dayOfMonth', 'splitOverride', 'paidByDefault', 'active', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['concept', 'category', 'amount', 'frequency', 'dayOfMonth', 'startMonth', 'skippedMonths', 'splitRule', 'splitOverride', 'paidByDefault', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['concept', 'category', 'amount', 'frequency', 'dayOfMonth', 'startMonth', 'skippedMonths', 'renewalDate', 'splitRule', 'splitOverride', 'paidByDefault', 'active', 'createdAt', 'updatedAt'])
         && data.concept is string && data.concept.size() >= 1 && data.concept.size() <= 120
         && isValidHouseholdExpenseCategory(data.category, hid)
         && isNonNegNumber(data.amount)
@@ -599,6 +599,7 @@ service cloud.firestore {
         && isFiniteNumber(data.dayOfMonth) && data.dayOfMonth >= 1 && data.dayOfMonth <= 31
         && (!('startMonth' in data) || data.startMonth == '' || isValidMonthKey(data.startMonth))
         && (!('skippedMonths' in data) || isValidSkippedMonths(data.skippedMonths))
+        && (!('renewalDate' in data) || data.renewalDate == '' || isValidDateStr(data.renewalDate))
         && (!('splitRule' in data) || data.splitRule == null || (data.splitRule in ['category', 'equal', 'income']))
         && (data.splitOverride == null || (isFiniteNumber(data.splitOverride) && data.splitOverride >= 0 && data.splitOverride <= 100))
         && isHouseholdPayer(hid, data.paidByDefault)

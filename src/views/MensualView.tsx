@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
   FileSpreadsheet,
   Lock,
@@ -15,11 +16,11 @@ import {
   Scale,
   Search,
   Sparkles,
+  Tag,
   Trash2,
   Unlock,
   Upload,
 } from 'lucide-react';
-import { BankCsvImportModal } from '../components/BankCsvImportModal';
 import { CategoryTag } from '../components/CategoryTag';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { QuickExpenseModal } from '../components/QuickExpenseModal';
@@ -84,6 +85,11 @@ import {
   monthlyInsightsSessionCache,
   type MonthlyInsightAction,
 } from '../domain/monthlyInsights';
+import {
+  extractTagsFromNotes,
+  stripTagsFromNotes,
+  summarizeExpensesByTag,
+} from '../domain/tags';
 import type { AskNidoAction } from '../domain/askNido';
 import type { RecurringCatalogPreset } from '../domain/presets';
 import { loadAndExportNidoPDF } from '../services/pdfExportLoader';
@@ -126,6 +132,7 @@ export const MensualView: React.FC = () => {
     monthClosures,
     accountMovements,
     openContributionModal,
+    openCsvImportModal,
     customCategories,
     categoryRegistry,
     repo,
@@ -138,7 +145,6 @@ export const MensualView: React.FC = () => {
   const [txModalOpen, setTxModalOpen] = useState(false);
   const [colorModalOpen, setColorModalOpen] = useState(false);
   const [icsModalOpen, setIcsModalOpen] = useState(false);
-  const [csvImportOpen, setCsvImportOpen] = useState(false);
 
   // Avanzado: Search, filters, sorting, multi-select bulk delete
   const [txSearch, setTxSearch] = useState('');
@@ -1358,6 +1364,23 @@ export const MensualView: React.FC = () => {
     showToast('Presupuesto mensual actualizado');
   };
 
+  const handleDuplicateTx = (tx: Transaction) => {
+    if (tx.isSettlement || isClosed) return;
+    const today = getTodayLocalISO();
+    const targetDate = today.startsWith(selectedMonthKey) ? today : `${selectedMonthKey}-01`;
+    setEditingTx(null);
+    setTxPrefill({
+      concept: tx.concept,
+      category: tx.category === 'liquidacion' ? 'otros' : tx.category,
+      amount: String(tx.amount),
+      date: targetDate,
+      paidBy: tx.paidBy === 'comun' ? COMMON_ACCOUNT_ID : tx.paidBy,
+      splitPctA: tx.splitPctA,
+      notes: tx.notes,
+    });
+    setTxModalOpen(true);
+  };
+
   const handleConfirmDelete = async () => {
     if (!deleteTarget || !householdId || !currentUserProfile) return;
     const target = deleteTarget;
@@ -1567,7 +1590,7 @@ export const MensualView: React.FC = () => {
           {!isClosed && (
             <button
               type="button"
-              onClick={() => setCsvImportOpen(true)}
+              onClick={() => openCsvImportModal()}
               className="min-h-[46px] px-3 rounded-2xl border border-[#0E5A64]/35 bg-[#0E5A64]/8 text-[#0E5A64] dark:text-[#5EEAD4] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#0E5A64]/15 shrink-0 transition-colors"
             >
               <Upload className="w-4 h-4" />
@@ -1774,6 +1797,28 @@ export const MensualView: React.FC = () => {
                         {formatDateES(tx.date)}
                         {tx.isPrivate ? ' · No lo ve tu pareja' : ` · Pagó ${memberLabel(tx.paidBy)}`}
                       </p>
+                      {(() => {
+                        const tags = extractTagsFromNotes(tx.notes);
+                        const plainNotes = stripTagsFromNotes(tx.notes);
+                        if (tags.length === 0 && !plainNotes) return null;
+                        return (
+                          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                            {tags.map((tag) => (
+                              <span
+                                key={tag}
+                                className="px-1.5 py-0.5 rounded-md bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4] text-[10px] font-semibold"
+                              >
+                                #{tag}
+                              </span>
+                            ))}
+                            {plainNotes && (
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[260px]">
+                                {plainNotes}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                     <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
                       <span className="font-mono-num text-base font-bold mr-1">
@@ -1795,6 +1840,17 @@ export const MensualView: React.FC = () => {
                       )}
                       {!isClosed && (
                         <>
+                          {!tx.isSettlement && (
+                            <button
+                              type="button"
+                              aria-label={`Duplicar ${tx.concept}`}
+                              title="Duplicar gasto"
+                              onClick={() => handleDuplicateTx(tx)}
+                              className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <Copy className="w-4 h-4" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             aria-label={`Editar ${tx.concept}`}
@@ -1863,14 +1919,6 @@ export const MensualView: React.FC = () => {
           onAfterTransactionCreated={invalidateScopedHistoryCache}
         />
 
-        <BankCsvImportModal
-          open={csvImportOpen}
-          onClose={() => setCsvImportOpen(false)}
-          onImported={() => {
-            invalidateScopedHistoryCache();
-          }}
-        />
-
         <ConfirmDialog
           open={Boolean(deleteTarget)}
           title="Eliminar gasto"
@@ -1919,7 +1967,7 @@ export const MensualView: React.FC = () => {
           {!isClosed && (
             <button
               type="button"
-              onClick={() => setCsvImportOpen(true)}
+              onClick={() => openCsvImportModal()}
               className="min-h-[42px] px-3 rounded-xl border border-[#0E5A64]/35 bg-[#0E5A64]/8 text-[#0E5A64] dark:text-[#5EEAD4] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#0E5A64]/15 transition-colors"
             >
               <Upload className="w-4 h-4" />
@@ -2027,7 +2075,7 @@ export const MensualView: React.FC = () => {
                   role="menuitem"
                   onClick={() => {
                     setMoreMenuOpen(false);
-                    setCsvImportOpen(true);
+                    openCsvImportModal();
                   }}
                   className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
                 >
@@ -2339,6 +2387,8 @@ export const MensualView: React.FC = () => {
                 setEditingTx(tx);
                 setTxModalOpen(true);
               }}
+              onDuplicate={handleDuplicateTx}
+              onTagClick={(tag) => setTxSearch(`#${tag}`)}
               onDeleteRequest={(tx) => setDeleteTarget({ kind: 'tx', item: tx })}
               onConfirmTransactionCharge={handleConfirmTransactionCharge}
               highlightedTxId={highlightedTxId}
@@ -2504,6 +2554,70 @@ export const MensualView: React.FC = () => {
             selectedMonthKey={selectedMonthKey}
             categoryComparison={categoryComparison}
           />
+
+          {(() => {
+            const tagRows = summarizeExpensesByTag(comparisonSourceTransactions);
+            return (
+              <section
+                aria-label="Proyectos y escapadas con etiquetas"
+                className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Tag className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
+                    <h3 className="font-display text-base font-bold">
+                      Proyectos y escapadas (#etiquetas)
+                    </h3>
+                  </div>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Gastos compartidos recientes
+                  </span>
+                </div>
+
+                {tagRows.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Añade etiquetas como <span className="font-semibold">#viaje-roma</span> o{' '}
+                    <span className="font-semibold">#reforma</span> en las notas de tus gastos (o al importar un CSV) para agrupar su coste total aquí.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {tagRows.map((row) => (
+                      <button
+                        key={row.tag}
+                        type="button"
+                        onClick={() => {
+                          const hasMatchInSelectedMonth = monthTransactions.some(
+                            (t) => !t.isPrivate && extractTagsFromNotes(t.notes).includes(row.tag)
+                          );
+                          const fallbackMonth = row.latestDate?.slice(0, 7);
+                          if (!hasMatchInSelectedMonth && fallbackMonth && fallbackMonth !== selectedMonthKey) {
+                            setSelectedMonthKey(fallbackMonth);
+                          }
+                          setTxSearch(`#${row.tag}`);
+                          setCategoryFilter('todas');
+                          setPayerFilter('todos');
+                          setAdvancedSubTab('movimientos');
+                        }}
+                        className="text-left rounded-2xl border border-slate-200 dark:border-slate-800 bg-[#F6F8F8] dark:bg-slate-900/60 hover:border-[#0E5A64]/45 p-3.5 transition-colors space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[#0E5A64] dark:text-[#5EEAD4] truncate">
+                            #{row.tag}
+                          </span>
+                          <span className="font-mono-num text-sm font-bold tabular-nums text-[#0F1F24] dark:text-[#F0F5F6]">
+                            {formatEUR(row.total)}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {row.count} gasto{row.count === 1 ? '' : 's'} · último {formatDateES(row.latestDate)}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          })()}
         </div>
       )}
 
@@ -2533,15 +2647,6 @@ export const MensualView: React.FC = () => {
         onDownloaded={(count) =>
           showToast(`Calendario .ics descargado (${count} evento${count === 1 ? '' : 's'})`)
         }
-      />
-
-      <BankCsvImportModal
-        open={csvImportOpen}
-        onClose={() => setCsvImportOpen(false)}
-        onImported={() => {
-          invalidateScopedHistoryCache();
-          if (globalSearchOpen) void loadHistoryOnDemand(true);
-        }}
       />
 
       <RecurringTemplateModal

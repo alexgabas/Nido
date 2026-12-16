@@ -522,6 +522,11 @@ export function validateAndMigrateBackup(raw: unknown): NidoBackupV1 {
       const sorted = Array.from(cleanSet).sort();
       if (sorted.length > 0) skippedMonths = sorted;
     }
+    let renewalDate: string | undefined = undefined;
+    if (item.renewalDate !== undefined && item.renewalDate !== null && item.renewalDate !== '') {
+      const checked = assertDateOrEmpty(item.renewalDate, `recurring[${idx}].renewalDate`);
+      if (checked) renewalDate = checked;
+    }
     let splitRule: NidoBackupV1['recurring'][number]['splitRule'] = undefined;
     if (item.splitRule !== undefined && item.splitRule !== null) {
       const cleanRule = sanitizeRecurringSplitRule(item.splitRule);
@@ -539,6 +544,7 @@ export function validateAndMigrateBackup(raw: unknown): NidoBackupV1 {
       dayOfMonth: day,
       ...(startMonth ? { startMonth } : {}),
       ...(skippedMonths ? { skippedMonths } : {}),
+      ...(renewalDate ? { renewalDate } : {}),
       ...(splitRule ? { splitRule } : {}),
       splitOverride,
       paidByDefault: normalizePayer(item.paidByDefault, `recurring[${idx}].paidByDefault`),

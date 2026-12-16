@@ -206,20 +206,20 @@ export const AyudaView: React.FC = () => {
             <Bell className="w-5 h-5" />
           </span>
           <div>
-            <h2 className="font-display text-lg font-bold">Alertas y recordatorios sin costes</h2>
+            <h2 className="font-display text-lg font-bold">Avisos y atajos gratuitos</h2>
             <p className="text-xs text-slate-600 dark:text-slate-300">
-              Qué avisos ofrece Nido sin servidores de pago y cómo recibir alertas nativas en el móvil.
+              Recibe recordatorios en el móvil a coste cero y comparte datos directo a Nido.
             </p>
           </div>
         </div>
 
         <div className="space-y-3 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-          <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 p-4 space-y-1">
-            <p className="font-bold text-amber-950 dark:text-amber-100">
-              Por qué no hay notificaciones automáticas con la app cerrada
+          <div className="rounded-2xl bg-[#0E5A64]/8 dark:bg-[#2AA1AE]/12 border border-[#0E5A64]/20 p-4 space-y-1.5">
+            <p className="font-bold text-[#0F1F24] dark:text-[#F0F5F6]">
+              1. Bot diario en Telegram (gratis con GitHub Actions)
             </p>
-            <p className="text-amber-900 dark:text-amber-200">
-              Enviar avisos push en segundo plano cuando la app está cerrada exige un servidor programado y facturación externa. Para garantizar cero costes adicionales, Nido no utiliza servidores de envío en segundo plano.
+            <p>
+              Si activáis los secretos de Telegram en vuestro repositorio, cada mañana recibiréis en vuestro grupo de pareja un único mensaje con cobros de los próximos 3 días, aportaciones pendientes del día 1 al 7, renovaciones o fin de permanencia y aviso si lleváis más de 10 días sin subir CSV.
             </p>
           </div>
 
@@ -227,10 +227,10 @@ export const AyudaView: React.FC = () => {
             <CalendarPlus className="w-5 h-5 text-[#0E5A64] dark:text-[#5EEAD4] shrink-0 mt-0.5" />
             <div className="space-y-2 flex-1">
               <h3 className="text-sm font-bold text-[#0F1F24] dark:text-[#F0F5F6]">
-                Alternativa gratuita recomendada: Exportar al calendario (.ics)
+                2. Exportar al calendario (.ics) con renovaciones
               </h3>
               <p>
-                En <strong>Mensual → Plan y fijos → Exportar (.ics)</strong> puedes descargar tus próximos cobros e importarlos en Google Calendar, Apple Calendar o Outlook para recibir notificaciones del sistema aunque Nido esté cerrada.
+                En <strong>Mensual → Plan y fijos → Exportar (.ics)</strong> puedes descargar tanto vuestros recibos como las fechas de renovación/permanencia (con alerta 30 días antes) e importarlas en Google Calendar o Apple Calendar.
               </p>
               <button
                 type="button"
@@ -243,11 +243,17 @@ export const AyudaView: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <span>
-              Además, en Modo Avanzado → <strong>Ajustes → Datos y app</strong> puedes activar recordatorios locales al abrir Nido si falta algún cobro próximo.
-            </span>
-            {uiMode === 'avanzado' && (
+          <div className="rounded-2xl bg-[#F6F8F8] dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-1">
+            <p className="text-sm font-bold text-[#0F1F24] dark:text-[#F0F5F6]">
+              3. Avisos al abrir Nido y compartir desde Revolut o WhatsApp
+            </p>
+            <p>
+              Al instalar Nido como PWA en Android, podrás usar el menú <strong>Compartir</strong> en el CSV de Revolut o en una lista de WhatsApp y elegir <strong>Nido</strong> para abrirlos directamente dentro de la app. En <strong>Ajustes</strong> (Avanzado) también puedes activar recordatorios locales al abrir la app.
+            </p>
+          </div>
+
+          {uiMode === 'avanzado' && (
+            <div className="flex justify-end">
               <button
                 type="button"
                 onClick={() => setActiveTab('ajustes')}
@@ -255,8 +261,8 @@ export const AyudaView: React.FC = () => {
               >
                 Ir a Ajustes
               </button>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </section>
 

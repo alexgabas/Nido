@@ -1164,6 +1164,19 @@ test('13. recurring.startMonth acepta YYYY-MM o vacío y rechaza formatos invál
       updatedAt: ts,
     })
   );
+  // renewalDate válido se acepta y formato inválido se rechaza
+  await assertSucceeds(
+    dbAlex.doc('households/h1/recurring/rec_bim').update({
+      renewalDate: '2027-06-15',
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    dbAlex.doc('households/h1/recurring/rec_bim').update({
+      renewalDate: 'fecha-mala',
+      updatedAt: ts,
+    })
+  );
 });
 
 test('14. households Action 6: categoryColors compartidos por miembro, hex #RRGGBB estricto y rechazo de claves/campos ajenos', async () => {

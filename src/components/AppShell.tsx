@@ -17,6 +17,8 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { useNido } from '../context/NidoContext';
+import { annualBalanceSessionCache } from '../domain/annualBalance';
+import { globalSearchSessionCache } from '../domain/globalSearch';
 import { isMudanzaCompleted } from '../domain/mudanzaStage';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { toUserFriendlyErrorMessage } from '../services/firebase';
@@ -26,6 +28,10 @@ import { PWAUpdateBanner } from './PWAUpdateBanner';
 import { QuickExpenseModal } from './QuickExpenseModal';
 import { RecordContributionModal } from './RecordContributionModal';
 import { ShoppingListSection } from './ShoppingListSection';
+
+const LazyBankCsvImportModal = React.lazy(() =>
+  import('./BankCsvImportModal').then((m) => ({ default: m.BankCsvImportModal }))
+);
 
 const PRIMARY_NAV_ITEMS: Array<{
   id: NavTab;
@@ -50,6 +56,7 @@ function getInitials(name: string | undefined): string {
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const {
+    householdId,
     household,
     currentUserProfile,
     currentMember,
@@ -67,6 +74,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     contributionModalOpen,
     contributionModalOptions,
     closeContributionModal,
+    csvImportModalOpen,
+    pendingCsvImportPayload,
+    closeCsvImportModal,
     shoppingOpen,
     setShoppingOpen,
     shoppingItems,
@@ -499,6 +509,24 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         options={contributionModalOptions}
         onClose={closeContributionModal}
       />
+
+      {csvImportModalOpen && (
+        <React.Suspense fallback={null}>
+          <LazyBankCsvImportModal
+            open={csvImportModalOpen}
+            onClose={closeCsvImportModal}
+            initialAccount={pendingCsvImportPayload?.initialAccount}
+            initialCsvText={pendingCsvImportPayload?.rawText}
+            initialFileName={pendingCsvImportPayload?.fileName}
+            onImported={() => {
+              if (householdId) {
+                globalSearchSessionCache.invalidateHousehold(householdId);
+                annualBalanceSessionCache.invalidateHousehold(householdId);
+              }
+            }}
+          />
+        </React.Suspense>
+      )}
 
       {activeTab !== 'compra' && (
         <ShoppingListSection

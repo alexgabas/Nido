@@ -386,6 +386,10 @@ function mapFurniture(id: string, d: DocumentData): FurnitureItem {
 function mapRecurring(id: string, d: DocumentData): RecurringExpense {
   const startMonth = isValidMonthKey(d.startMonth) ? d.startMonth : undefined;
   const skippedMonths = sanitizeSkippedMonths(d.skippedMonths);
+  const renewalDate =
+    typeof d.renewalDate === 'string' && isValidLocalDateISO(d.renewalDate)
+      ? d.renewalDate
+      : undefined;
   const splitRule = sanitizeRecurringSplitRule(d.splitRule);
   return {
     id,
@@ -396,6 +400,7 @@ function mapRecurring(id: string, d: DocumentData): RecurringExpense {
     dayOfMonth: Number(d.dayOfMonth ?? 1),
     ...(startMonth ? { startMonth } : {}),
     ...(skippedMonths.length > 0 ? { skippedMonths } : {}),
+    ...(renewalDate ? { renewalDate } : {}),
     ...(splitRule ? { splitRule } : {}),
     splitOverride:
       d.splitOverride === null || d.splitOverride === undefined
@@ -3234,6 +3239,7 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
     const path = `households/${householdId}/recurring/${id}`;
     const concept = clampStr(rec.concept, MAX_LENGTHS.concept);
     const cleanSplitRule = sanitizeRecurringSplitRule(rec.splitRule);
+    const hasValidRenewal = typeof rec.renewalDate === 'string' && isValidLocalDateISO(rec.renewalDate);
     const payload = {
       concept,
       category: rec.category,
@@ -3241,6 +3247,11 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
       frequency: rec.frequency,
       dayOfMonth: Math.max(1, Math.min(31, Math.round(Number(rec.dayOfMonth) || 1))),
       startMonth: isValidMonthKey(rec.startMonth) ? rec.startMonth : '',
+      ...(hasValidRenewal
+        ? { renewalDate: rec.renewalDate }
+        : rec.id && rec.renewalDate === ''
+          ? { renewalDate: '' }
+          : {}),
       splitRule: cleanSplitRule,
       splitOverride:
         rec.splitOverride === null || rec.splitOverride === undefined
@@ -5409,11 +5420,14 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
     }
 
     for (const item of backup.recurring) {
-      const { id, skippedMonths: rawSkipped, ...fields } = item;
+      const { id, skippedMonths: rawSkipped, renewalDate: rawRenewal, ...fields } = item;
       const safeSkipped = sanitizeSkippedMonths(rawSkipped);
+      const validRenewal =
+        typeof rawRenewal === 'string' && isValidLocalDateISO(rawRenewal) ? rawRenewal : undefined;
       const baseSafeFields = {
         ...fields,
         startMonth: isValidMonthKey(fields.startMonth) ? fields.startMonth : '',
+        ...(validRenewal ? { renewalDate: validRenewal } : {}),
         splitRule: sanitizeRecurringSplitRule(fields.splitRule),
         paidByDefault: resolvePayer(fields.paidByDefault),
       };

@@ -1779,10 +1779,15 @@ export class DemoHouseholdRepository implements HouseholdRepository {
     const now = new Date().toISOString();
     const id = rec.id || `rec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const startMonth = isValidMonthKey(rec.startMonth) ? rec.startMonth : '';
+    const renewalDate =
+      typeof rec.renewalDate === 'string' && isValidLocalDateISO(rec.renewalDate)
+        ? rec.renewalDate
+        : undefined;
     const cleanSplitRule = sanitizeRecurringSplitRule(rec.splitRule);
     const cleanRec = {
       ...rec,
       ...(startMonth ? { startMonth } : { startMonth: '' }),
+      ...(renewalDate ? { renewalDate } : { renewalDate: undefined }),
       splitRule: cleanSplitRule,
     };
     if (rec.id) {
@@ -3207,8 +3212,14 @@ export class DemoHouseholdRepository implements HouseholdRepository {
         (mk) => !alreadyClosedMonths.has(mk)
       );
       const mergedSkipped = sanitizeSkippedMonths([...prevSkippedClosed, ...importedSkippedOpen]);
+      const cleanRenewalDate =
+        typeof c.renewalDate === 'string' && isValidLocalDateISO(c.renewalDate)
+          ? c.renewalDate
+          : '';
+      const { renewalDate: _omitRenewal, ...restRecurring } = c;
       return {
-        ...c,
+        ...restRecurring,
+        ...(cleanRenewalDate ? { renewalDate: cleanRenewalDate } : {}),
         ...(mergedSkipped.length > 0 ? { skippedMonths: mergedSkipped } : {}),
         createdAt: now,
         updatedAt: now,

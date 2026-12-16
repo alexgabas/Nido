@@ -53,6 +53,24 @@ jobs:
           channelId: live
           projectId: irontrack-509315
 
+      - name: Desplegar reglas de Firestore (base nombrada)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        env:
+          SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_IRONTRACK_509315 }}
+        run: |
+          if [ -z "$SA_JSON" ]; then
+            echo "Sin FIREBASE_SERVICE_ACCOUNT_IRONTRACK_509315; se omite despliegue de reglas."
+            exit 0
+          fi
+          cleanup() { rm -f /tmp/fb-sa.json .firebase.rules.tmp.json; }
+          trap cleanup EXIT
+          printf '%s' "$SA_JSON" > /tmp/fb-sa.json
+          DB_ID=$(node -e "const c=require('./firebase-applet-config.json'); process.stdout.write(c.firestoreDatabaseId || '(default)');")
+          PROJECT_ID=$(node -e "const c=require('./firebase-applet-config.json'); process.stdout.write(c.projectId || 'irontrack-509315');")
+          node -e "const fs=require('fs'); fs.writeFileSync('.firebase.rules.tmp.json', JSON.stringify({ firestore: [{ database: process.argv[1], rules: 'firestore.rules' }] }));" "$DB_ID"
+          GOOGLE_APPLICATION_CREDENTIALS=/tmp/fb-sa.json npx --yes firebase-tools deploy --only firestore:rules --project "$PROJECT_ID" --config .firebase.rules.tmp.json --non-interactive
+
       - name: Desplegar vista previa para Pull Request
         if: github.event_name == 'pull_request'
         uses: FirebaseExtended/action-hosting-deploy@v0
