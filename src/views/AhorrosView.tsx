@@ -17,8 +17,8 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DonutChart } from '../components/Charts';
-import { MonthlyContributionsCard } from '../components/ahorros/MonthlyContributionsCard';
 import { MonthlySavingsPlanSection } from '../components/ahorros/MonthlySavingsPlanSection';
 import { SavingsAccountCard } from '../components/ahorros/SavingsAccountCard';
 import { useNido } from '../context/NidoContext';
@@ -50,6 +50,7 @@ import { toUserFriendlyErrorMessage } from '../services/firebase';
 import { loadAndExportNidoPDF } from '../services/pdfExportLoader';
 import type {
   AccountSameDayPolicy,
+  GoalMovement,
   GoalType,
   MonthlyBudget,
   SavingsGoal,
@@ -145,8 +146,26 @@ export const AhorrosView: React.FC = () => {
   const [celebratedGoalName, setCelebratedGoalName] = useState<string | null>(null);
   const [deleteGoalTarget, setDeleteGoalTarget] = useState<SavingsGoal | null>(null);
   const [deletingGoal, setDeletingGoal] = useState(false);
+  const [deleteMovementTarget, setDeleteMovementTarget] = useState<{
+    id: string;
+    goalName: string;
+    amount: number;
+  } | null>(null);
+  const [savingsSubTab, setSavingsSubTab] = useState<'metas' | 'plan' | 'historial'>('metas');
   const [exportingPdf, setExportingPdf] = useState(false);
   const [pdfExportError, setPdfExportError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (pendingSavingsMovementFocusId) {
+      setSavingsSubTab('metas');
+    }
+  }, [pendingSavingsMovementFocusId]);
+
+  useEffect(() => {
+    if (uiMode === 'sencillo' && savingsSubTab === 'historial') {
+      setSavingsSubTab('metas');
+    }
+  }, [uiMode, savingsSubTab]);
 
   const activeGoals = useMemo(() => goals.filter((g) => !g.archived), [goals]);
   const archivedGoals = useMemo(() => goals.filter((g) => g.archived), [goals]);
@@ -225,6 +244,39 @@ export const AhorrosView: React.FC = () => {
     [planMonthKey, selectedPlan, household?.habitualSavingsPlan, goals, goalMovements, todayISO]
   );
 
+  const effectivePlanMovements = useMemo<GoalMovement[]>(() => {
+    if (!isSavingsAccountActive) return goalMovements;
+    const planAllocs = resolvedMonthPlan.plan?.allocations ?? [];
+    const monthDeposits = savingsAccountState.monthlyContributedTotal;
+    if (monthDeposits <= 0 || planAllocs.length === 0) return [];
+    let pool = monthDeposits;
+    const synthetic: GoalMovement[] = [];
+    for (const alloc of planAllocs) {
+      if (pool <= 0) break;
+      const take = roundCents(Math.min(pool, Math.max(0, alloc.plannedAmount)));
+      if (take > 0) {
+        synthetic.push({
+          id: `synth_${planMonthKey}_${alloc.goalId}`,
+          goalId: alloc.goalId,
+          date: `${planMonthKey}-01`,
+          amount: take,
+          by: memberA?.uid || '',
+          note: 'Aportación a Cuenta de ahorro',
+          createdAt: '',
+        });
+        pool = roundCents(pool - take);
+      }
+    }
+    return synthetic;
+  }, [
+    isSavingsAccountActive,
+    goalMovements,
+    resolvedMonthPlan.plan,
+    savingsAccountState.monthlyContributedTotal,
+    planMonthKey,
+    memberA?.uid,
+  ]);
+
   const planEvaluation = useMemo(
     () =>
       evaluateMonthlySavingsPlan({
@@ -232,10 +284,10 @@ export const AhorrosView: React.FC = () => {
         plan: resolvedMonthPlan.plan,
         planSource: resolvedMonthPlan.source,
         goals,
-        movements: goalMovements,
+        movements: effectivePlanMovements,
         refDateISO: todayISO,
       }),
-    [planMonthKey, resolvedMonthPlan, goals, goalMovements, todayISO]
+    [planMonthKey, resolvedMonthPlan, goals, effectivePlanMovements, todayISO]
   );
 
   const planMonthBudget =
@@ -666,6 +718,27 @@ export const AhorrosView: React.FC = () => {
   };
 
   const handleExportCSV = () => {
+    if (isSavingsAccountActive) {
+      const savingsRows = accountMovements
+        .filter((m) => m.account === 'ahorro')
+        .map((m) => [
+          formatDateES(m.date),
+          m.kind === 'retirada' ? 'Retirada' : 'Aportación',
+          m.contributorOrigin === 'other'
+            ? 'Otros'
+            : members.find((mb) => mb.uid === m.contributorUid)?.displayName?.split(' ')[0] ||
+              m.contributorUid,
+          m.note,
+          m.kind === 'retirada' ? -Math.abs(m.amount) : Math.abs(m.amount),
+        ]);
+      const csv = generateSpanishCSV(
+        ['Fecha', 'Tipo', 'Origen', 'Nota', 'Importe (€)'],
+        savingsRows
+      );
+      downloadTextFile(`nido-cuenta-ahorro-${todayISO}.csv`, csv, 'text/csv;charset=utf-8;');
+      showToast('CSV de Cuenta de ahorro descargado');
+      return;
+    }
     const csv = generateSpanishCSV(
       ['Fecha', 'Meta', 'Persona', 'Nota', 'Importe (€)'],
       goalMovements.map((m) => [
@@ -825,13 +898,46 @@ export const AhorrosView: React.FC = () => {
   // ─── MODO SENCILLO: CUENTA DE AHORRO + METAS ───────────────────────────────
   if (uiMode === 'sencillo') {
     return (
-      <div className="space-y-5 max-w-2xl mx-auto">
-        <header className="space-y-1">
+      <div className="space-y-4 max-w-2xl mx-auto">
+        <header className="space-y-0.5">
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">Ahorros</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Vuestras metas para aportar o retirar cuando lo necesitéis.
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+            Saldo compartido, metas y plan mensual.
           </p>
         </header>
+
+        <div
+          role="tablist"
+          aria-label="Secciones de Ahorros"
+          className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={savingsSubTab !== 'plan'}
+            onClick={() => setSavingsSubTab('metas')}
+            className={`min-h-[42px] rounded-xl text-xs sm:text-sm font-semibold transition-colors ${
+              savingsSubTab !== 'plan'
+                ? 'bg-white dark:bg-[#132025] text-[#0E5A64] dark:text-[#5EEAD4] shadow-xs'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            Cuenta y metas ({activeGoals.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={savingsSubTab === 'plan'}
+            onClick={() => setSavingsSubTab('plan')}
+            className={`min-h-[42px] rounded-xl text-xs sm:text-sm font-semibold transition-colors ${
+              savingsSubTab === 'plan'
+                ? 'bg-white dark:bg-[#132025] text-[#0E5A64] dark:text-[#5EEAD4] shadow-xs'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            Plan mensual
+          </button>
+        </div>
 
         {celebratedGoalName && (
           <div
@@ -848,113 +954,99 @@ export const AhorrosView: React.FC = () => {
           </div>
         )}
 
-        {/* Cuenta de ahorro compartida (un saldo real y varias metas por prioridad) */}
-        <SavingsAccountCard
-          state={savingsAccountState}
-          plannedMonthAmount={planEvaluation.targetAmount}
-          monthLabel={formatMonthLabelES(planMonthKey)}
-          uiMode="sencillo"
-          shortNameA={shortNameA}
-          shortNameB={shortNameB}
-          hasPartner={hasPartner}
-          goals={goals}
-          goalMovements={goalMovements}
-          accountMovements={accountMovements}
-          habitualPlan={household?.habitualSavingsPlan}
-          savingsPlans={savingsPlans}
-          closedMonthKeys={closedMonthKeys}
-          memberLabel={memberLabel}
-          onSaveOpeningBalance={handleSaveSavingsOpeningBalance}
-          onEditAccountMovement={(movement) =>
-            openContributionModal({ editingMovement: movement })
-          }
-          onDeleteAccountMovement={handleDeleteSavingsAccountMovement}
-          onOpenDeposit={() =>
-            openContributionModal({ initialDestination: 'ahorro', initialKind: 'aportacion' })
-          }
-          onOpenWithdraw={() =>
-            openContributionModal({ initialDestination: 'ahorro', initialKind: 'retirada' })
-          }
-        />
-
-        {/* Cuánto pone cada uno (gastos de Cuenta común y ahorro separados) */}
-        <MonthlyContributionsCard
-          contributions={monthlyContributions}
-          shortNameA={shortNameA}
-          shortNameB={shortNameB}
-          hasPartner={hasPartner}
-          uiMode="sencillo"
-          onOpenMensual={handleOpenMensualFromContributions}
-          onOpenPlanEditor={handleOpenPlanEditorFromHeader}
-          onOpenContributionModal={(dest) =>
-            openContributionModal({ initialDestination: dest, initialKind: 'aportacion' })
-          }
-        />
-
-        {/* Plan de ahorro mensual (Modo Sencillo) */}
-        <MonthlySavingsPlanSection
-          uiMode="sencillo"
-          planMonthKey={planMonthKey}
-          onChangeMonthKey={setPlanMonthKey}
-          goals={goals}
-          goalsLoaded={goalsLoaded}
-          goalMovements={goalMovements}
-          savingsPlans={savingsPlans}
-          savingsPlansLoading={savingsPlansLoading}
-          savingsPlansError={savingsPlansError}
-          habitualPlan={household?.habitualSavingsPlan}
-          evaluation={planEvaluation}
-          effectivePlan={resolvedMonthPlan.plan}
-          effectiveSplitPctA={effectiveSplitPctA}
-          shortNameA={shortNameA}
-          shortNameB={shortNameB}
-          hasPartner={hasPartner}
-          savingsCapacityRef={savingsCapacity?.capacity ?? 0}
-          hasIncomeConfigured={Boolean(savingsCapacity?.hasIncomeConfigured)}
-          editorOpen={planEditorOpen}
-          onSetEditorOpen={setPlanEditorOpen}
-          onSavePlan={handleSaveSavingsPlan}
-          onDeletePlan={handleDeleteSavingsPlan}
-          onSaveHabitualPlan={handleSaveHabitualPlan}
-          onContributePending={handleContributePending}
-        />
-
-        {/* Suggestions capacity indicator (Modo Sencillo) */}
-        {totalMonthlySuggested > 0 && (
-          <section
-            aria-label="Resumen de aportaciones mensuales"
-            className={`rounded-2xl border p-4 text-xs sm:text-sm flex items-start gap-2.5 ${
-              suggestionsExceedCapacity
-                ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
-                : 'bg-white dark:bg-[#132025] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            {suggestionsExceedCapacity && (
-              <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5" />
-            )}
-            <p className="tabular-nums">
-              {suggestionsExceedCapacity && savingsCapacity
-                ? savingsCapacity.capacity > 0
-                  ? `Las metas con fecha suman ${formatEUR(totalMonthlySuggested)}/mes y superan lo que os sobra al mes (${formatEUR(savingsCapacity.capacity)}).`
-                  : `Las metas con fecha suman ${formatEUR(totalMonthlySuggested)}/mes, pero este mes vais justos.`
-                : `Para cumplir vuestras fechas objetivo haría falta apartar ${formatEUR(totalMonthlySuggested)}/mes.`}
-            </p>
-          </section>
-        )}
-
-        {/* Goal Cards */}
-        {activeGoals.length === 0 ? (
-          <div className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-8 text-center space-y-2">
-            <p className="text-base font-bold">No tenéis metas de ahorro todavía</p>
-            <p className="text-sm text-slate-600 dark:text-slate-300">
-              Para crear o editar una meta, cambia al Modo Avanzado desde tu foto de perfil arriba a la derecha.
-            </p>
-          </div>
-        ) : isSavingsAccountActive ? (
+        {savingsSubTab === 'plan' ? (
           <div className="space-y-4">
-            <p className="text-xs text-slate-600 dark:text-slate-300 px-1">
-              Asignación automática del saldo de vuestra Cuenta de ahorro según el orden de
-              prioridad (no crea movimientos nuevos).
+            <MonthlySavingsPlanSection
+              uiMode="sencillo"
+              planMonthKey={planMonthKey}
+              onChangeMonthKey={setPlanMonthKey}
+              goals={goals}
+              goalsLoaded={goalsLoaded}
+              goalMovements={effectivePlanMovements}
+              savingsPlans={savingsPlans}
+              savingsPlansLoading={savingsPlansLoading}
+              savingsPlansError={savingsPlansError}
+              habitualPlan={household?.habitualSavingsPlan}
+              evaluation={planEvaluation}
+              effectivePlan={resolvedMonthPlan.plan}
+              effectiveSplitPctA={effectiveSplitPctA}
+              shortNameA={shortNameA}
+              shortNameB={shortNameB}
+              hasPartner={hasPartner}
+              savingsCapacityRef={savingsCapacity?.capacity ?? 0}
+              hasIncomeConfigured={Boolean(savingsCapacity?.hasIncomeConfigured)}
+              editorOpen={planEditorOpen}
+              onSetEditorOpen={setPlanEditorOpen}
+              onSavePlan={handleSaveSavingsPlan}
+              onDeletePlan={handleDeleteSavingsPlan}
+              onSaveHabitualPlan={handleSaveHabitualPlan}
+              onContributePending={handleContributePending}
+            />
+
+            {totalMonthlySuggested > 0 && (
+              <section
+                aria-label="Resumen de aportaciones mensuales"
+                className={`rounded-2xl border p-4 text-xs sm:text-sm flex items-start gap-2.5 ${
+                  suggestionsExceedCapacity
+                    ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                    : 'bg-white dark:bg-[#132025] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {suggestionsExceedCapacity && (
+                  <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5" />
+                )}
+                <p className="tabular-nums">
+                  {suggestionsExceedCapacity && savingsCapacity
+                    ? savingsCapacity.capacity > 0
+                      ? `Las metas con fecha suman ${formatEUR(totalMonthlySuggested)}/mes y superan lo que os sobra al mes (${formatEUR(savingsCapacity.capacity)}).`
+                      : `Las metas con fecha suman ${formatEUR(totalMonthlySuggested)}/mes, pero este mes vais justos.`
+                    : `Para cumplir vuestras fechas objetivo haría falta apartar ${formatEUR(totalMonthlySuggested)}/mes.`}
+                </p>
+              </section>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <SavingsAccountCard
+              state={savingsAccountState}
+              plannedMonthAmount={planEvaluation.targetAmount}
+              monthLabel={formatMonthLabelES(planMonthKey)}
+              uiMode="sencillo"
+              shortNameA={shortNameA}
+              shortNameB={shortNameB}
+              hasPartner={hasPartner}
+              goals={goals}
+              goalMovements={goalMovements}
+              accountMovements={accountMovements}
+              habitualPlan={household?.habitualSavingsPlan}
+              savingsPlans={savingsPlans}
+              closedMonthKeys={closedMonthKeys}
+              memberLabel={memberLabel}
+              onSaveOpeningBalance={handleSaveSavingsOpeningBalance}
+              onEditAccountMovement={(movement) =>
+                openContributionModal({ editingMovement: movement })
+              }
+              onDeleteAccountMovement={handleDeleteSavingsAccountMovement}
+              onOpenDeposit={() =>
+                openContributionModal({ initialDestination: 'ahorro', initialKind: 'aportacion' })
+              }
+              onOpenWithdraw={() =>
+                openContributionModal({ initialDestination: 'ahorro', initialKind: 'retirada' })
+              }
+            />
+
+            {/* Goal Cards */}
+            {activeGoals.length === 0 ? (
+              <div className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-8 text-center space-y-2">
+                <p className="text-base font-bold">No tenéis metas de ahorro todavía</p>
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  Cambia al Modo Avanzado desde tu perfil arriba a la derecha para crear vuestras metas.
+                </p>
+              </div>
+            ) : isSavingsAccountActive ? (
+              <div className="space-y-4">
+                <p className="text-xs text-slate-600 dark:text-slate-300 px-1">
+                  Reparto automático del saldo según vuestro orden de prioridad.
             </p>
             {savingsAccountState.goalAllocations.map((ga) => (
               <article
@@ -1167,6 +1259,8 @@ export const AhorrosView: React.FC = () => {
             })}
           </div>
         )}
+          </div>
+        )}
 
         {movementModal}
       </div>
@@ -1175,29 +1269,21 @@ export const AhorrosView: React.FC = () => {
 
   // ─── MODO AVANZADO ──────────────────────────────────────────────────────────
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">
             Ahorros y metas
           </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Colchón de emergencia, viajes y objetivos compartidos con reparto por miembro.
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+            Cuenta compartida, objetivos por prioridad y plan mensual.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={handleOpenPlanEditorFromHeader}
-            className="min-h-[44px] px-3.5 rounded-xl border border-[#0E5A64]/35 bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4] hover:bg-[#0E5A64]/15 text-xs sm:text-sm font-semibold flex items-center gap-1.5"
-          >
-            <Calendar className="w-4 h-4" />
-            <span>Planificar el ahorro del mes</span>
-          </button>
-          <button
-            type="button"
             onClick={handleExportCSV}
-            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold flex items-center gap-1.5"
+            className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold flex items-center gap-1.5"
           >
             <FileSpreadsheet className="w-4 h-4" />
             <span>CSV</span>
@@ -1206,20 +1292,50 @@ export const AhorrosView: React.FC = () => {
             type="button"
             disabled={exportingPdf}
             onClick={() => void handleExportPDF()}
-            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+            className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
           >
             <Download className="w-4 h-4" />
-            <span>{exportingPdf ? 'Generando PDF...' : 'PDF'}</span>
+            <span>{exportingPdf ? 'PDF...' : 'PDF'}</span>
           </button>
           <button
             type="button"
             onClick={() => openGoalEditor(null)}
-            className="min-h-[44px] px-4 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5"
+            className="min-h-[42px] px-4 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5"
           >
             <Plus className="w-4 h-4" />
             <span>Nueva meta</span>
           </button>
         </div>
+      </div>
+
+      {/* 3 clean sub-tabs for Avanzado */}
+      <div
+        role="tablist"
+        aria-label="Secciones de Ahorros"
+        className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800"
+      >
+        {(
+          [
+            { id: 'metas', label: `Cuenta y metas (${activeGoals.length})` },
+            { id: 'plan', label: 'Plan mensual' },
+            { id: 'historial', label: `Historial (${goalMovements.length})` },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={savingsSubTab === tab.id}
+            onClick={() => setSavingsSubTab(tab.id)}
+            className={`min-h-[42px] px-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors truncate ${
+              savingsSubTab === tab.id
+                ? 'bg-white dark:bg-[#132025] text-[#0E5A64] dark:text-[#5EEAD4] shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
       </div>
 
       {pdfExportError && (
@@ -1263,81 +1379,95 @@ export const AhorrosView: React.FC = () => {
         </div>
       )}
 
-      {/* Cuenta de ahorro compartida (Avanzado: saldo único, movimientos y autoría) */}
-      <SavingsAccountCard
-        state={savingsAccountState}
-        plannedMonthAmount={planEvaluation.targetAmount}
-        monthLabel={formatMonthLabelES(planMonthKey)}
-        uiMode="avanzado"
-        shortNameA={shortNameA}
-        shortNameB={shortNameB}
-        hasPartner={hasPartner}
-        goals={goals}
-        goalMovements={goalMovements}
-        accountMovements={accountMovements}
-        habitualPlan={household?.habitualSavingsPlan}
-        savingsPlans={savingsPlans}
-        closedMonthKeys={closedMonthKeys}
-        memberLabel={memberLabel}
-        onSaveOpeningBalance={handleSaveSavingsOpeningBalance}
-        onEditAccountMovement={(movement) =>
-          openContributionModal({ editingMovement: movement })
-        }
-        onDeleteAccountMovement={handleDeleteSavingsAccountMovement}
-        onOpenDeposit={() =>
-          openContributionModal({ initialDestination: 'ahorro', initialKind: 'aportacion' })
-        }
-        onOpenWithdraw={() =>
-          openContributionModal({ initialDestination: 'ahorro', initialKind: 'retirada' })
-        }
-        focusMovementId={pendingSavingsMovementFocusId}
-        onClearFocusMovementId={clearPendingSavingsMovementFocus}
-      />
+      {/* SUB-TAB PLAN */}
+      {savingsSubTab === 'plan' && (
+        <div className="space-y-4">
+          <MonthlySavingsPlanSection
+            uiMode="avanzado"
+            planMonthKey={planMonthKey}
+            onChangeMonthKey={setPlanMonthKey}
+            goals={goals}
+            goalsLoaded={goalsLoaded}
+            goalMovements={effectivePlanMovements}
+            savingsPlans={savingsPlans}
+            savingsPlansLoading={savingsPlansLoading}
+            savingsPlansError={savingsPlansError}
+            habitualPlan={household?.habitualSavingsPlan}
+            evaluation={planEvaluation}
+            effectivePlan={resolvedMonthPlan.plan}
+            effectiveSplitPctA={effectiveSplitPctA}
+            shortNameA={shortNameA}
+            shortNameB={shortNameB}
+            hasPartner={hasPartner}
+            savingsCapacityRef={savingsCapacity?.capacity ?? 0}
+            hasIncomeConfigured={Boolean(savingsCapacity?.hasIncomeConfigured)}
+            editorOpen={planEditorOpen}
+            onSetEditorOpen={setPlanEditorOpen}
+            onSavePlan={handleSaveSavingsPlan}
+            onDeletePlan={handleDeleteSavingsPlan}
+            onSaveHabitualPlan={handleSaveHabitualPlan}
+            onContributePending={handleContributePending}
+          />
 
-      {/* Cuánto pone cada uno este mes (gastos Cuenta común vs ahorro separados) */}
-      <MonthlyContributionsCard
-        contributions={monthlyContributions}
-        shortNameA={shortNameA}
-        shortNameB={shortNameB}
-        hasPartner={hasPartner}
-        uiMode="avanzado"
-        onOpenMensual={handleOpenMensualFromContributions}
-        onOpenPlanEditor={handleOpenPlanEditorFromHeader}
-        onOpenContributionModal={(dest) =>
-          openContributionModal({ initialDestination: dest, initialKind: 'aportacion' })
-        }
-      />
+          {totalMonthlySuggested > 0 && (
+            <section
+              aria-label="Resumen de aportaciones mensuales"
+              className={`rounded-2xl border p-4 text-xs sm:text-sm flex items-start gap-2.5 ${
+                suggestionsExceedCapacity
+                  ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                  : 'bg-white dark:bg-[#132025] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {suggestionsExceedCapacity && (
+                <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5" />
+              )}
+              <p className="tabular-nums">
+                {suggestionsExceedCapacity && savingsCapacity
+                  ? savingsCapacity.capacity > 0
+                    ? `Las metas con fecha suman ${formatEUR(totalMonthlySuggested)}/mes y superan vuestra capacidad mensual (${formatEUR(savingsCapacity.capacity)}).`
+                    : `Las metas con fecha suman ${formatEUR(totalMonthlySuggested)}/mes, pero este mes vais justos.`
+                  : `Para cumplir vuestras fechas objetivo haría falta apartar ${formatEUR(totalMonthlySuggested)}/mes.`}
+              </p>
+            </section>
+          )}
+        </div>
+      )}
 
-      {/* Plan de ahorro mensual y plan habitual (arriba para abrirse siempre a la vista) */}
-      <MonthlySavingsPlanSection
-        uiMode="avanzado"
-        planMonthKey={planMonthKey}
-        onChangeMonthKey={setPlanMonthKey}
-        goals={goals}
-        goalsLoaded={goalsLoaded}
-        goalMovements={goalMovements}
-        savingsPlans={savingsPlans}
-        savingsPlansLoading={savingsPlansLoading}
-        savingsPlansError={savingsPlansError}
-        habitualPlan={household?.habitualSavingsPlan}
-        evaluation={planEvaluation}
-        effectivePlan={resolvedMonthPlan.plan}
-        effectiveSplitPctA={effectiveSplitPctA}
-        shortNameA={shortNameA}
-        shortNameB={shortNameB}
-        hasPartner={hasPartner}
-        savingsCapacityRef={savingsCapacity?.capacity ?? 0}
-        hasIncomeConfigured={Boolean(savingsCapacity?.hasIncomeConfigured)}
-        editorOpen={planEditorOpen}
-        onSetEditorOpen={setPlanEditorOpen}
-        onSavePlan={handleSaveSavingsPlan}
-        onDeletePlan={handleDeleteSavingsPlan}
-        onSaveHabitualPlan={handleSaveHabitualPlan}
-        onContributePending={handleContributePending}
-      />
+      {/* SUB-TAB METAS */}
+      {savingsSubTab === 'metas' && (
+        <div className="space-y-5">
+          <SavingsAccountCard
+            state={savingsAccountState}
+            plannedMonthAmount={planEvaluation.targetAmount}
+            monthLabel={formatMonthLabelES(planMonthKey)}
+            uiMode="avanzado"
+            shortNameA={shortNameA}
+            shortNameB={shortNameB}
+            hasPartner={hasPartner}
+            goals={goals}
+            goalMovements={goalMovements}
+            accountMovements={accountMovements}
+            habitualPlan={household?.habitualSavingsPlan}
+            savingsPlans={savingsPlans}
+            closedMonthKeys={closedMonthKeys}
+            memberLabel={memberLabel}
+            onSaveOpeningBalance={handleSaveSavingsOpeningBalance}
+            onEditAccountMovement={(movement) =>
+              openContributionModal({ editingMovement: movement })
+            }
+            onDeleteAccountMovement={handleDeleteSavingsAccountMovement}
+            onOpenDeposit={() =>
+              openContributionModal({ initialDestination: 'ahorro', initialKind: 'aportacion' })
+            }
+            onOpenWithdraw={() =>
+              openContributionModal({ initialDestination: 'ahorro', initialKind: 'retirada' })
+            }
+            focusMovementId={pendingSavingsMovementFocusId}
+            onClearFocusMovementId={clearPendingSavingsMovementFocus}
+          />
 
-      {/* Consolidated Overview + Donut + Member Split */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Consolidated Overview + Donut + Member Split */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <section className="lg:col-span-7 rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="font-display text-base font-bold">Reparto del ahorro total</h2>
@@ -1797,8 +1927,11 @@ export const AhorrosView: React.FC = () => {
           </ul>
         </section>
       )}
+        </div>
+      )}
 
-      {/* Advanced: Recent Goal Movements Table (preserved history when Cuenta de ahorro is active) */}
+      {/* SUB-TAB HISTORIAL: Recent Goal Movements Table (with ConfirmDialog on delete) */}
+      {savingsSubTab === 'historial' && (
       <section className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-3">
         <div className="space-y-0.5">
           <h2 className="font-display text-base font-bold">
@@ -1808,13 +1941,13 @@ export const AhorrosView: React.FC = () => {
           </h2>
           {isSavingsAccountActive && (
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Conservado como consulta histórica. No se suma al saldo inicial de la Cuenta de ahorro.
+              Consulta histórica previa a la Cuenta de ahorro. Los movimientos actuales están en «Cuenta y metas».
             </p>
           )}
         </div>
         {goalMovements.length === 0 ? (
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Todavía no hay aportaciones o retiradas registradas.
+            Todavía no hay movimientos por metas registrados.
           </p>
         ) : (
           <div className="overflow-x-auto">
@@ -1855,20 +1988,13 @@ export const AhorrosView: React.FC = () => {
                         <button
                           type="button"
                           aria-label={`Eliminar movimiento de ${goalNameForMov}`}
-                          onClick={async () => {
-                            if (!householdId || !currentUserProfile) return;
-                            try {
-                              await repo.deleteGoalMovement(
-                                householdId,
-                                m.id,
-                                goalNameForMov,
-                                currentUserProfile
-                              );
-                              showToast('Movimiento eliminado');
-                            } catch (err) {
-                              showToast(toUserFriendlyErrorMessage(err, 'No se pudo eliminar el movimiento.'));
-                            }
-                          }}
+                          onClick={() =>
+                            setDeleteMovementTarget({
+                              id: m.id,
+                              goalName: goalNameForMov,
+                              amount: m.amount,
+                            })
+                          }
                           className="min-h-[44px] min-w-[44px] rounded-lg inline-flex items-center justify-center text-slate-600 dark:text-slate-400 hover:text-[#B42318] dark:hover:text-[#FCA5A5]"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -1882,6 +2008,35 @@ export const AhorrosView: React.FC = () => {
           </div>
         )}
       </section>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(deleteMovementTarget)}
+        title="Eliminar movimiento"
+        description={
+          deleteMovementTarget
+            ? `¿Seguro que quieres eliminar este movimiento de ${formatEUR(Math.abs(deleteMovementTarget.amount))} en «${deleteMovementTarget.goalName}»?`
+            : ''
+        }
+        confirmLabel="Eliminar"
+        onCancel={() => setDeleteMovementTarget(null)}
+        onConfirm={async () => {
+          if (!deleteMovementTarget || !householdId || !currentUserProfile) return;
+          const target = deleteMovementTarget;
+          setDeleteMovementTarget(null);
+          try {
+            await repo.deleteGoalMovement(
+              householdId,
+              target.id,
+              target.goalName,
+              currentUserProfile
+            );
+            showToast('Movimiento eliminado');
+          } catch (err) {
+            showToast(toUserFriendlyErrorMessage(err, 'No se pudo eliminar el movimiento.'));
+          }
+        }}
+      />
 
       {movementModal}
 

@@ -9,7 +9,16 @@ import {
   type PwaReloadBlockStatus,
 } from '../services/pwaUpdateGuard';
 
+import { isNativePlatform } from '../services/platform';
+
 export const PWAUpdateBanner: React.FC = () => {
+  if (isNativePlatform()) {
+    return null;
+  }
+  return <WebPWAUpdateBanner />;
+};
+
+const WebPWAUpdateBanner: React.FC = () => {
   const [dismissed, setDismissed] = useState(false);
   const [staleChunkDetected, setStaleChunkDetected] = useState(false);
   const [confirmUnsafeReload, setConfirmUnsafeReload] = useState(false);

@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   computeEffectiveSplitPctA,
   getCurrentMonthKeyLocal,
@@ -49,7 +49,12 @@ import type {
   JoinHouseholdOptions,
   UserProfileInput,
 } from '../repositories/HouseholdRepository';
-import { auth, googleProvider, toUserFriendlyErrorMessage } from '../services/firebase';
+import {
+  auth,
+  signInWithGoogleCrossPlatform,
+  signOutCrossPlatform,
+  toUserFriendlyErrorMessage,
+} from '../services/firebase';
 import type {
   AccountMovement,
   AccountMovementAccount,
@@ -1058,7 +1063,7 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signInWithGoogle = useCallback(async () => {
     setIsDemoMode(false);
-    await signInWithPopup(auth, googleProvider);
+    await signInWithGoogleCrossPlatform();
   }, []);
 
   const logout = useCallback(async () => {
@@ -1079,7 +1084,7 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setHousehold(null);
       return;
     }
-    await signOut(auth);
+    await signOutCrossPlatform();
   }, [isDemoMode]);
 
   const enterDemoMode = useCallback(() => {

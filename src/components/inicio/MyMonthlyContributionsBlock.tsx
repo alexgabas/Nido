@@ -119,15 +119,15 @@ export const MyMonthlyContributionsBlock: React.FC<MyMonthlyContributionsBlockPr
     <section
       aria-label="Mis aportaciones del mes"
       data-testid="inicio-my-contributions-block"
-      className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-4 space-y-3 shadow-xs"
+      className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-4 space-y-2.5 shadow-xs"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
+      <div className="flex items-center justify-between gap-2.5">
         <div className="min-w-0">
           <h2 className="font-display text-sm sm:text-base font-bold text-[#0F1F24] dark:text-[#F0F5F6] leading-tight">
-            Mis aportaciones del mes
+            Tu cuota este mes
           </h2>
-          <p className="text-xs text-slate-600 dark:text-slate-400 capitalize mt-0.5">
-            {formatMonthLabelES(summary.monthKey)}
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+            Pulsa una cuenta para registrar tu transferencia
           </p>
         </div>
 
@@ -135,49 +135,28 @@ export const MyMonthlyContributionsBlock: React.FC<MyMonthlyContributionsBlockPr
           type="button"
           data-testid={primaryButtonTestId}
           onClick={() => onOpenContribution(COMMON_ACCOUNT_ID)}
-          className="min-h-[44px] px-3.5 sm:px-4 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] active:scale-[0.99] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-all shadow-xs shrink-0"
+          className="min-h-[40px] px-3 rounded-xl border border-[#0E5A64]/35 bg-[#0E5A64]/8 hover:bg-[#0E5A64]/15 text-[#0E5A64] dark:text-[#5EEAD4] text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors shrink-0"
         >
           <ArrowUpCircle className="w-4 h-4 shrink-0" />
-          <span>Registrar aportación</span>
+          <span>Aportar</span>
         </button>
       </div>
 
-      {summary.earlyMonthNotice && (
-        <p
-          data-testid="inicio-early-month-notice"
-          className="text-xs sm:text-sm text-[#0E5A64] dark:text-[#5EEAD4] bg-[#0E5A64]/8 dark:bg-[#5EEAD4]/10 rounded-xl px-3 py-2 font-medium tabular-nums"
-        >
-          {summary.earlyMonthNotice}
-        </p>
-      )}
-
       <div className="divide-y divide-slate-100 dark:divide-slate-800/80 border-t border-slate-100 dark:border-slate-800/80">
         {summary.rows.map((row) => {
-          const canOpenFromRow = row.hasForecast && row.pendingAmount > 0 && !row.hasPendingSync;
-
-          if (canOpenFromRow) {
-            return (
-              <button
-                key={row.account}
-                type="button"
-                data-testid={`my-contrib-row-${row.account}`}
-                onClick={() => onOpenContribution(row.account)}
-                aria-label={`Registrar aportación en ${row.label}. ${row.statusLabel}`}
-                className="w-full min-h-[60px] py-3 px-2 rounded-xl text-left hover:bg-slate-50 dark:hover:bg-slate-800/50 active:scale-[0.995] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0E5A64]"
-              >
-                {renderRowContent(row, true)}
-              </button>
-            );
-          }
-
+          const disabledSync = row.hasPendingSync;
           return (
-            <div
+            <button
               key={row.account}
+              type="button"
+              disabled={disabledSync}
               data-testid={`my-contrib-row-${row.account}`}
-              className="w-full min-h-[60px] py-3 px-2"
+              onClick={() => onOpenContribution(row.account)}
+              aria-label={`Registrar aportación en ${row.label}. ${row.statusLabel}`}
+              className="w-full min-h-[58px] py-2.5 px-2 rounded-xl text-left hover:bg-slate-50 dark:hover:bg-slate-800/50 disabled:opacity-70 active:scale-[0.995] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0E5A64]"
             >
-              {renderRowContent(row, false)}
-            </div>
+              {renderRowContent(row, !disabledSync)}
+            </button>
           );
         })}
       </div>

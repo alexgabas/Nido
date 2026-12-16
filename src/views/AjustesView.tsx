@@ -6,9 +6,9 @@ import {
   Check,
   Copy,
   Download,
+  Eye,
   FileSpreadsheet,
   HelpCircle,
-  LogOut,
   Moon,
   Package,
   Palette,
@@ -18,6 +18,7 @@ import {
   Sun,
   Upload,
 } from 'lucide-react';
+import { CategoryVisibilityCustomizer } from '../components/CategoryVisibilityCustomizer';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { CategoryManagerSection } from '../components/ajustes/CategoryManagerSection';
@@ -97,7 +98,6 @@ export const AjustesView: React.FC = () => {
     furnitureItems,
     categoryRegistry,
     repo,
-    logout,
     joinHousehold,
     isDemoMode,
     seedPending,
@@ -106,6 +106,7 @@ export const AjustesView: React.FC = () => {
     showToast,
   } = useNido();
 
+  const [ajustesSubTab, setAjustesSubTab] = useState<'hogar' | 'reparto' | 'categorias' | 'datos'>('hogar');
   const [splitMode, setSplitMode] = useState<SplitMode>('preset');
   const [presetA, setPresetA] = useState(50);
   const [incomeProfileA, setIncomeProfileA] = useState<MemberIncomeProfile>(() =>
@@ -121,6 +122,7 @@ export const AjustesView: React.FC = () => {
   const [switchingHousehold, setSwitchingHousehold] = useState(false);
   const [switchConfirm, setSwitchConfirm] = useState<{ code: string; targetName: string } | null>(null);
   const [colorModalOpen, setColorModalOpen] = useState(false);
+  const [visibilityModalOpen, setVisibilityModalOpen] = useState(false);
   const [completeMudanzaConfirmOpen, setCompleteMudanzaConfirmOpen] = useState(false);
   const [togglingMudanzaStage, setTogglingMudanzaStage] = useState(false);
   const [savingSplit, setSavingSplit] = useState(false);
@@ -501,17 +503,243 @@ export const AjustesView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div>
         <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">Ajustes</h1>
         <p className="text-sm text-slate-500 dark:text-slate-400">
-          Reparto de gastos, preferencias de vista, hogar compartido y copias de seguridad.
+          Hogar compartido, reparto e ingresos, categorías y copias de seguridad.
         </p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Split configuration */}
-        <section className="lg:col-span-7 rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-5">
+      {/* 4 clean sub-tabs */}
+      <div
+        role="tablist"
+        aria-label="Secciones de Ajustes"
+        className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 bg-slate-100 dark:bg-slate-900 rounded-2xl border border-slate-200/70 dark:border-slate-800"
+      >
+        {(
+          [
+            { id: 'hogar', label: 'Hogar' },
+            { id: 'reparto', label: 'Reparto' },
+            { id: 'categorias', label: 'Categorías' },
+            { id: 'datos', label: 'Datos y app' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={ajustesSubTab === tab.id}
+            onClick={() => setAjustesSubTab(tab.id)}
+            className={`min-h-[44px] px-3 rounded-xl text-xs sm:text-sm font-semibold transition-colors ${
+              ajustesSubTab === tab.id
+                ? 'bg-white dark:bg-[#132025] text-[#0E5A64] dark:text-[#5EEAD4] shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: HOGAR */}
+      {ajustesSubTab === 'hogar' && (
+        <section className="max-w-2xl rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-5">
+          <div>
+            <h2 className="font-display text-lg font-bold">Hogar compartido</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Nombre del hogar, código para invitar a tu pareja y etapa de mudanza.
+            </p>
+          </div>
+
+          <form onSubmit={handleSaveName} className="flex gap-2">
+            <input
+              aria-label="Nombre del hogar"
+              type="text"
+              maxLength={80}
+              value={householdName}
+              onChange={(e) => {
+                nameDirtyRef.current = true;
+                setHouseholdName(e.target.value);
+              }}
+              className="flex-1 min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+            />
+            <button
+              type="submit"
+              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              Guardar
+            </button>
+          </form>
+
+          <div className="rounded-xl bg-[#F6F8F8] dark:bg-slate-900 p-3.5 flex items-center justify-between gap-2">
+            <div>
+              <p className="text-xs text-slate-600 dark:text-slate-400">Código de invitación</p>
+              <p className="font-mono text-lg font-bold tracking-widest">
+                {household?.inviteCode || '—'}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="Compartir código de invitación"
+                onClick={() => void handleShareInvite()}
+                className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#132025] flex items-center justify-center"
+              >
+                <Share2 className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="Copiar código de invitación"
+                onClick={() => void handleCopyInvite()}
+                className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#132025] flex items-center justify-center"
+              >
+                {copied ? <Check className="w-4 h-4 text-[#15803D]" /> : <Copy className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                aria-label="Regenerar código de invitación"
+                onClick={async () => {
+                  if (!householdId || !household || !currentUserProfile) return;
+                  try {
+                    await repo.regenerateInviteCode(
+                      householdId,
+                      household.inviteCode,
+                      currentUserProfile
+                    );
+                    showToast('Código de invitación actualizado');
+                  } catch (err) {
+                    showToast(toUserFriendlyErrorMessage(err, 'No se pudo regenerar el código de invitación.'));
+                  }
+                }}
+                className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#132025] flex items-center justify-center"
+              >
+                <RefreshCw className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1.5 text-xs">
+            <p className="font-semibold text-slate-500 dark:text-slate-400">
+              Miembros ({members.length}/2)
+            </p>
+            {members.map((m) => (
+              <div key={m.uid} className="flex items-center justify-between py-1">
+                <span className="font-medium">{m.displayName}</span>
+                <span className="text-slate-500 dark:text-slate-400">
+                  {m.uiMode === 'avanzado' ? 'Avanzado' : 'Sencillo'}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                  {mudanzaCompleted ? (
+                    <Archive className="w-3.5 h-3.5 text-[#0E5A64] dark:text-[#5EEAD4]" />
+                  ) : (
+                    <Package className="w-3.5 h-3.5 text-[#0E5A64] dark:text-[#5EEAD4]" />
+                  )}
+                  <span>Etapa de mudanza</span>
+                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  {mudanzaCompleted
+                    ? `Terminada${mudanzaCompletedDateLabel ? ` el ${mudanzaCompletedDateLabel}` : ''}. Su histórico sigue disponible.`
+                    : 'Activa en Inicio. Cuando os instaléis podéis pasarla a histórico sin borrar nada.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('mudanza')}
+                className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+              >
+                <span>{mudanzaCompleted ? 'Abrir histórico de mudanza' : 'Abrir mudanza'}</span>
+              </button>
+              {mudanzaCompleted ? (
+                <button
+                  type="button"
+                  disabled={togglingMudanzaStage}
+                  onClick={() => void handleSetMudanzaStage(false)}
+                  className="min-h-[44px] px-3.5 rounded-xl border border-[#0E5A64]/40 text-[#0E5A64] dark:text-[#5EEAD4] text-xs font-semibold hover:bg-[#0E5A64]/5 inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{togglingMudanzaStage ? 'Reabriendo...' : 'Reabrir mudanza'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={togglingMudanzaStage}
+                  onClick={() => setCompleteMudanzaConfirmOpen(true)}
+                  className="min-h-[44px] px-3.5 rounded-xl border border-[#0E5A64]/40 text-[#0E5A64] dark:text-[#5EEAD4] text-xs font-semibold hover:bg-[#0E5A64]/5 inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <span>Dar por terminada la mudanza</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {seedPending && (
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+              <p className="text-xs text-amber-800 dark:text-amber-300">
+                Faltan por cargar las listas iniciales por defecto en este hogar.
+              </p>
+              <button
+                type="button"
+                disabled={seedingDefaults}
+                onClick={() => void retryDefaultSeed()}
+                className="w-full min-h-[44px] px-4 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] disabled:opacity-60 text-white text-xs font-semibold transition-colors"
+              >
+                {seedingDefaults ? 'Cargando listas...' : 'Cargar listas por defecto'}
+              </button>
+            </div>
+          )}
+
+          {!isDemoMode && (
+            <form
+              onSubmit={handleSwitchSubmit}
+              className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2"
+            >
+              <label
+                htmlFor="switch-invite-code"
+                className="block text-xs font-semibold text-slate-600 dark:text-slate-300"
+              >
+                Unirse a otro hogar con código
+              </label>
+              {switchError && (
+                <p role="alert" className="text-xs text-[#B42318] dark:text-[#FCA5A5]">
+                  {switchError}
+                </p>
+              )}
+              <div className="flex gap-2">
+                <input
+                  id="switch-invite-code"
+                  type="text"
+                  maxLength={6}
+                  value={switchInviteCode}
+                  onChange={(e) => setSwitchInviteCode(e.target.value.toUpperCase())}
+                  placeholder="Código de 6 caracteres"
+                  className="flex-1 min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-sm uppercase tracking-widest"
+                />
+                <button
+                  type="submit"
+                  disabled={switchingHousehold}
+                  className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 whitespace-nowrap"
+                >
+                  {switchingHousehold ? 'Cambiando...' : 'Cambiar hogar'}
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+      )}
+
+      {/* TAB 2: REPARTO E INGRESOS */}
+      {ajustesSubTab === 'reparto' && (
+        <section className="max-w-3xl rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-5">
           <div className="space-y-1">
             <h2 className="font-display text-lg font-bold">Configuración del reparto</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -682,14 +910,19 @@ export const AjustesView: React.FC = () => {
             </div>
           )}
 
-          <button
-            type="button"
-            disabled={savingSplit}
-            onClick={() => void handleSaveSplit()}
-            className="w-full sm:w-auto min-h-[44px] px-6 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] disabled:opacity-50 text-white text-sm font-semibold transition-colors"
-          >
-            {savingSplit ? 'Guardando...' : 'Guardar reparto'}
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              disabled={savingSplit}
+              onClick={() => void handleSaveSplit()}
+              className="w-full sm:w-auto min-h-[44px] px-6 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] disabled:opacity-50 text-white text-sm font-semibold transition-colors"
+            >
+              {savingSplit ? 'Guardando...' : 'Guardar reparto'}
+            </button>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Guarda primero el reparto y los ingresos para que las reglas por categoría usen los datos actualizados.
+            </p>
+          </div>
 
           <ExpenseSplitRulesSection
             household={household}
@@ -702,9 +935,62 @@ export const AjustesView: React.FC = () => {
             showToast={showToast}
           />
         </section>
+      )}
 
-        {/* Preferences + Household Invite */}
-        <div className="lg:col-span-5 space-y-6">
+      {/* TAB 3: CATEGORÍAS */}
+      {ajustesSubTab === 'categorias' && (
+        <div className="space-y-6">
+          <section className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+            <div>
+              <h2 className="font-display text-base font-bold">Apariencia y selector rápido</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Personaliza los colores compartidos y elige qué categorías aparecen primero en «Añadir gasto».
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="flex items-center justify-between gap-3 rounded-xl bg-[#F6F8F8] dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">Colores de categorías</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Paleta compartida en calendario, etiquetas y gráficos.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setColorModalOpen(true)}
+                  className="min-h-[44px] px-3.5 rounded-xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-700 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <Palette className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
+                  <span>Personalizar</span>
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-xl bg-[#F6F8F8] dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">Tus categorías visibles</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Orden y accesos directos personales al añadir un gasto.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setVisibilityModalOpen(true)}
+                  className="min-h-[44px] px-3.5 rounded-xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-700 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <Eye className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
+                  <span>Elegir</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <CategoryManagerSection />
+        </div>
+      )}
+
+      {/* TAB 4: DATOS Y APP */}
+      {ajustesSubTab === 'datos' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <section className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
             <h2 className="font-display text-base font-bold">Tu interfaz y tema</h2>
 
@@ -712,7 +998,7 @@ export const AjustesView: React.FC = () => {
               <div>
                 <p className="text-sm font-semibold">Modo de uso</p>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Sencillo oculta filtros avanzados y gráficas detalladas.
+                  Sencillo oculta filtros avanzados y herramientas de análisis.
                 </p>
               </div>
               <button
@@ -736,23 +1022,6 @@ export const AjustesView: React.FC = () => {
               >
                 {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
                 <span>{theme === 'dark' ? 'Claro' : 'Oscuro'}</span>
-              </button>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 py-1 border-t border-slate-100 dark:border-slate-800 pt-3">
-              <div>
-                <p className="text-sm font-semibold">Colores de categorías</p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Paleta compartida del hogar en calendario, etiquetas y gráficos.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setColorModalOpen(true)}
-                className="min-h-[44px] px-4 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <Palette className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
-                <span>Personalizar</span>
               </button>
             </div>
 
@@ -849,339 +1118,137 @@ export const AjustesView: React.FC = () => {
           </section>
 
           <section className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
-            <h2 className="font-display text-base font-bold">Hogar compartido</h2>
-
-            <form onSubmit={handleSaveName} className="flex gap-2">
-              <input
-                aria-label="Nombre del hogar"
-                type="text"
-                maxLength={80}
-                value={householdName}
-                onChange={(e) => {
-                  nameDirtyRef.current = true;
-                  setHouseholdName(e.target.value);
-                }}
-                className="flex-1 min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
-              />
-              <button
-                type="submit"
-                className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                Guardar
-              </button>
-            </form>
-
-            <div className="rounded-xl bg-[#F6F8F8] dark:bg-slate-900 p-3.5 flex items-center justify-between gap-2">
+            <h2 className="font-display text-base font-bold">Informe completo por fechas</h2>
+            <div className="grid grid-cols-2 gap-3">
               <div>
-                <p className="text-xs text-slate-600 dark:text-slate-400">Código de invitación</p>
-                <p className="font-mono text-lg font-bold tracking-widest">
-                  {household?.inviteCode || '—'}
-                </p>
+                <label htmlFor="rep-from" className="block text-xs font-medium mb-1">Desde</label>
+                <input
+                  id="rep-from"
+                  type="date"
+                  value={reportFrom}
+                  onChange={(e) => setReportFrom(e.target.value)}
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                />
               </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  aria-label="Compartir código de invitación"
-                  onClick={() => void handleShareInvite()}
-                  className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#132025] flex items-center justify-center"
-                >
-                  <Share2 className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Copiar código de invitación"
-                  onClick={() => void handleCopyInvite()}
-                  className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#132025] flex items-center justify-center"
-                >
-                  {copied ? <Check className="w-4 h-4 text-[#15803D]" /> : <Copy className="w-4 h-4" />}
-                </button>
-                <button
-                  type="button"
-                  aria-label="Regenerar código de invitación"
-                  onClick={async () => {
-                    if (!householdId || !household || !currentUserProfile) return;
-                    try {
-                      await repo.regenerateInviteCode(
-                        householdId,
-                        household.inviteCode,
-                        currentUserProfile
-                      );
-                      showToast('Código de invitación actualizado');
-                    } catch (err) {
-                      showToast(toUserFriendlyErrorMessage(err, 'No se pudo regenerar el código de invitación.'));
-                    }
-                  }}
-                  className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#132025] flex items-center justify-center"
-                >
-                  <RefreshCw className="w-4 h-4" />
-                </button>
+              <div>
+                <label htmlFor="rep-to" className="block text-xs font-medium mb-1">Hasta</label>
+                <input
+                  id="rep-to"
+                  type="date"
+                  value={reportTo}
+                  onChange={(e) => setReportTo(e.target.value)}
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                />
               </div>
             </div>
-
-            <div className="space-y-1.5 text-xs">
-              <p className="font-semibold text-slate-500 dark:text-slate-400">
-                Miembros ({members.length}/2)
-              </p>
-              {members.map((m) => (
-                <div key={m.uid} className="flex items-center justify-between py-1">
-                  <span className="font-medium">{m.displayName}</span>
-                  <span className="text-slate-500 dark:text-slate-400">
-                    {m.uiMode === 'avanzado' ? 'Avanzado' : 'Sencillo'}
-                  </span>
-                </div>
-              ))}
-            </div>
-
-            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                    {mudanzaCompleted ? (
-                      <Archive className="w-3.5 h-3.5 text-[#0E5A64] dark:text-[#5EEAD4]" />
-                    ) : (
-                      <Package className="w-3.5 h-3.5 text-[#0E5A64] dark:text-[#5EEAD4]" />
-                    )}
-                    <span>Etapa de mudanza</span>
-                  </p>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                    {mudanzaCompleted
-                      ? `Terminada${mudanzaCompletedDateLabel ? ` el ${mudanzaCompletedDateLabel}` : ''}. Su histórico sigue disponible.`
-                      : 'Activa en Inicio. Cuando os instaléis podéis pasarla a histórico sin borrar nada.'}
-                  </p>
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('mudanza')}
-                  className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
-                >
-                  <span>{mudanzaCompleted ? 'Abrir histórico de mudanza' : 'Abrir mudanza'}</span>
-                </button>
-                {mudanzaCompleted ? (
-                  <button
-                    type="button"
-                    disabled={togglingMudanzaStage}
-                    onClick={() => void handleSetMudanzaStage(false)}
-                    className="min-h-[44px] px-3.5 rounded-xl border border-[#0E5A64]/40 text-[#0E5A64] dark:text-[#5EEAD4] text-xs font-semibold hover:bg-[#0E5A64]/5 inline-flex items-center gap-1.5 disabled:opacity-50"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>{togglingMudanzaStage ? 'Reabriendo...' : 'Reabrir mudanza'}</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={togglingMudanzaStage}
-                    onClick={() => setCompleteMudanzaConfirmOpen(true)}
-                    className="min-h-[44px] px-3.5 rounded-xl border border-[#0E5A64]/40 text-[#0E5A64] dark:text-[#5EEAD4] text-xs font-semibold hover:bg-[#0E5A64]/5 inline-flex items-center gap-1.5 disabled:opacity-50"
-                  >
-                    <span>Dar por terminada la mudanza</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {seedPending && (
-              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
-                <p className="text-xs text-amber-800 dark:text-amber-300">
-                  Faltan por cargar las listas iniciales por defecto en este hogar.
-                </p>
-                <button
-                  type="button"
-                  disabled={seedingDefaults}
-                  onClick={() => void retryDefaultSeed()}
-                  className="w-full min-h-[44px] px-4 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] disabled:opacity-60 text-white text-xs font-semibold transition-colors"
-                >
-                  {seedingDefaults ? 'Cargando listas...' : 'Cargar listas por defecto'}
-                </button>
-              </div>
-            )}
-
-            {!isDemoMode && (
-              <form
-                onSubmit={handleSwitchSubmit}
-                className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2"
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void handleFullReportCSV()}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold flex items-center gap-1.5"
               >
-                <label
-                  htmlFor="switch-invite-code"
-                  className="block text-xs font-semibold text-slate-600 dark:text-slate-300"
-                >
-                  Unirse a otro hogar con código
-                </label>
-                {switchError && (
-                  <p role="alert" className="text-xs text-[#B42318] dark:text-[#FCA5A5]">
-                    {switchError}
-                  </p>
-                )}
-                <div className="flex gap-2">
-                  <input
-                    id="switch-invite-code"
-                    type="text"
-                    maxLength={6}
-                    value={switchInviteCode}
-                    onChange={(e) => setSwitchInviteCode(e.target.value.toUpperCase())}
-                    placeholder="Código de 6 caracteres"
-                    className="flex-1 min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-sm uppercase tracking-widest"
-                  />
-                  <button
-                    type="submit"
-                    disabled={switchingHousehold}
-                    className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 whitespace-nowrap"
-                  >
-                    {switchingHousehold ? 'Cambiando...' : 'Cambiar hogar'}
-                  </button>
-                </div>
-              </form>
-            )}
-          </section>
-        </div>
-      </div>
-
-      {/* Custom Expense Categories Manager */}
-      <CategoryManagerSection />
-
-      {/* Full Reports & JSON Backup */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
-          <h2 className="font-display text-base font-bold">Informe completo por fechas</h2>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="rep-from" className="block text-xs font-medium mb-1">Desde</label>
-              <input
-                id="rep-from"
-                type="date"
-                value={reportFrom}
-                onChange={(e) => setReportFrom(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
-              />
-            </div>
-            <div>
-              <label htmlFor="rep-to" className="block text-xs font-medium mb-1">Hasta</label>
-              <input
-                id="rep-to"
-                type="date"
-                value={reportTo}
-                onChange={(e) => setReportTo(e.target.value)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
-              />
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => void handleFullReportCSV()}
-              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold flex items-center gap-1.5"
-            >
-              <FileSpreadsheet className="w-4 h-4" />
-              <span>Exportar CSV (Excel ES)</span>
-            </button>
-            <button
-              type="button"
-              disabled={exportingPdf}
-              onClick={() => void handleFullReportPDF()}
-              className="min-h-[44px] px-4 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 disabled:opacity-50"
-            >
-              <Download className="w-4 h-4" />
-              <span>{exportingPdf ? 'Generando PDF...' : 'Generar informe PDF'}</span>
-            </button>
-          </div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            El generador PDF se descarga bajo demanda la primera vez que lo utilizas (requiere conexión si aún no se ha cargado en este dispositivo).
-          </p>
-          {pdfExportError && (
-            <div
-              role="alert"
-              className="rounded-xl bg-[#B42318]/10 text-[#B42318] dark:text-[#FCA5A5] p-3 text-xs font-medium flex flex-wrap items-center justify-between gap-2"
-            >
-              <span>{pdfExportError}</span>
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>Exportar CSV (Excel ES)</span>
+              </button>
               <button
                 type="button"
                 disabled={exportingPdf}
                 onClick={() => void handleFullReportPDF()}
-                className="min-h-[44px] px-3 rounded-lg bg-[#0E5A64] text-white font-semibold disabled:opacity-50 shrink-0"
+                className="min-h-[44px] px-4 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 disabled:opacity-50"
               >
-                Reintentar
+                <Download className="w-4 h-4" />
+                <span>{exportingPdf ? 'Generando PDF...' : 'Generar informe PDF'}</span>
               </button>
             </div>
-          )}
-        </section>
-
-        <section className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
-          <div className="space-y-1">
-            <h2 className="font-display text-base font-bold">Copia de seguridad (JSON)</h2>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              Exporta todo vuestro historial o restaura una copia validada contra esquema. Cada miembro exporta los datos compartidos y solo sus propios gastos privados.
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              El generador PDF se descarga bajo demanda la primera vez que lo utilizas (requiere conexión si aún no se ha cargado en este dispositivo).
             </p>
-            <p className="text-xs font-medium text-slate-700 dark:text-slate-300 pt-1">
-              {(() => {
-                const days = daysSinceLastBackup(lastBackupDate, todayISO);
-                if (!lastBackupDate) {
-                  return 'Última exportación solicitada desde este dispositivo: ninguna registrada aún.';
-                }
-                const suffix =
-                  days === 0
-                    ? ' (hoy)'
-                    : days === 1
-                      ? ' (hace 1 día)'
-                      : days !== null
-                        ? ` (hace ${days} días)`
-                        : '';
-                return `Última exportación solicitada desde este dispositivo: ${formatDateES(lastBackupDate)}${suffix}.`;
-              })()}
-            </p>
-          </div>
+            {pdfExportError && (
+              <div
+                role="alert"
+                className="rounded-xl bg-[#B42318]/10 text-[#B42318] dark:text-[#FCA5A5] p-3 text-xs font-medium flex flex-wrap items-center justify-between gap-2"
+              >
+                <span>{pdfExportError}</span>
+                <button
+                  type="button"
+                  disabled={exportingPdf}
+                  onClick={() => void handleFullReportPDF()}
+                  className="min-h-[44px] px-3 rounded-lg bg-[#0E5A64] text-white font-semibold disabled:opacity-50 shrink-0"
+                >
+                  Reintentar
+                </button>
+              </div>
+            )}
+          </section>
 
-          {shouldShowBackupReminder(lastBackupDate, todayISO, 30) && (
-            <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
-              {lastBackupDate
-                ? 'Han pasado más de 30 días desde la última exportación en este dispositivo. Conviene guardar una copia actualizada.'
-                : 'Aún no has descargado ninguna copia JSON desde este dispositivo. Te recomendamos guardar una al menos una vez al mes.'}
+          <section className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+            <div className="space-y-1">
+              <h2 className="font-display text-base font-bold">Copia de seguridad (JSON)</h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Exporta todo vuestro historial o restaura una copia validada contra esquema. Cada miembro exporta los datos compartidos y solo sus propios gastos privados.
+              </p>
+              <p className="text-xs font-medium text-slate-700 dark:text-slate-300 pt-1">
+                {(() => {
+                  const days = daysSinceLastBackup(lastBackupDate, todayISO);
+                  if (!lastBackupDate) {
+                    return 'Última exportación solicitada desde este dispositivo: ninguna registrada aún.';
+                  }
+                  const suffix =
+                    days === 0
+                      ? ' (hoy)'
+                      : days === 1
+                        ? ' (hace 1 día)'
+                        : days !== null
+                          ? ` (hace ${days} días)`
+                          : '';
+                  return `Última exportación solicitada desde este dispositivo: ${formatDateES(lastBackupDate)}${suffix}.`;
+                })()}
+              </p>
             </div>
-          )}
 
-          {importError && (
-            <div role="alert" className="rounded-xl bg-[#B42318]/10 text-[#B42318] dark:text-[#FCA5A5] p-3 text-xs">
-              {importError}
+            {shouldShowBackupReminder(lastBackupDate, todayISO, 30) && (
+              <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+                {lastBackupDate
+                  ? 'Han pasado más de 30 días desde la última exportación en este dispositivo. Conviene guardar una copia actualizada.'
+                  : 'Aún no has descargado ninguna copia JSON desde este dispositivo. Te recomendamos guardar una al menos una vez al mes.'}
+              </div>
+            )}
+
+            {importError && (
+              <div role="alert" className="rounded-xl bg-[#B42318]/10 text-[#B42318] dark:text-[#FCA5A5] p-3 text-xs">
+                {importError}
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void handleExportJSON()}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold flex items-center gap-1.5"
+              >
+                <Download className="w-4 h-4" />
+                <span>Exportar JSON</span>
+              </button>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={(e) => void handleFileChange(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold flex items-center gap-1.5"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Importar JSON</span>
+              </button>
             </div>
-          )}
-
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => void handleExportJSON()}
-              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold flex items-center gap-1.5"
-            >
-              <Download className="w-4 h-4" />
-              <span>Exportar JSON</span>
-            </button>
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="application/json,.json"
-              onChange={(e) => void handleFileChange(e)}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold flex items-center gap-1.5"
-            >
-              <Upload className="w-4 h-4" />
-              <span>Importar JSON</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void logout()}
-              className="min-h-[44px] px-4 rounded-xl border border-[#B42318]/40 text-[#B42318] dark:text-[#FCA5A5] text-xs sm:text-sm font-semibold flex items-center gap-1.5 ml-auto"
-            >
-              <LogOut className="w-4 h-4" />
-              <span>Cerrar sesión</span>
-            </button>
-          </div>
-        </section>
-      </div>
+          </section>
+        </div>
+      )}
 
       <ConfirmDialog
         open={Boolean(pendingBackup)}
@@ -1224,6 +1291,10 @@ export const AjustesView: React.FC = () => {
       />
 
       <CategoryColorModal open={colorModalOpen} onClose={() => setColorModalOpen(false)} />
+      <CategoryVisibilityCustomizer
+        open={visibilityModalOpen}
+        onClose={() => setVisibilityModalOpen(false)}
+      />
     </div>
   );
 };

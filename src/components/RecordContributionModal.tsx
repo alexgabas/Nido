@@ -678,7 +678,7 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
       aria-labelledby="contribution-modal-title"
       data-testid="record-contribution-modal"
     >
-      <div className="w-full sm:max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4 shadow-2xl">
+      <div className="w-full sm:max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] space-y-4 shadow-2xl">
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -702,15 +702,15 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
                 {isEditing
                   ? 'Editar aportación'
                   : isWithdrawal
-                    ? 'Registrar retirada · Cuenta de ahorro'
+                    ? 'Registrar retirada · Ahorro'
                     : 'Registrar aportación'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {isEditing
-                  ? 'Corrige el registro existente sin duplicarlo ni perder quién lo anotó.'
+                  ? 'Corrige el registro conservando su autoría original.'
                   : isWithdrawal
-                    ? 'Anota dinero retirado realmente de la Cuenta de ahorro.'
-                    : 'Anota una transferencia que ya habéis hecho desde el banco.'}
+                    ? 'Anota dinero retirado de la Cuenta de ahorro.'
+                    : 'Anota una transferencia ya realizada en tu banco.'}
               </p>
             </div>
           </div>
@@ -725,53 +725,47 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
-          {/* Destination selector (hidden/locked when withdrawing from Cuenta de ahorro) */}
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
+          {/* Destination selector */}
           {!isWithdrawal && (
             <div className="space-y-1.5">
               <span className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-                Destino de la aportación
+                Cuenta destino
               </span>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   data-testid="contribution-dest-cuenta-comun"
                   aria-pressed={destination === COMMON_ACCOUNT_ID}
                   onClick={() => handleSelectDestination(COMMON_ACCOUNT_ID)}
-                  className={`min-h-[54px] px-3.5 py-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-colors ${
+                  className={`min-h-[48px] px-3 py-2 rounded-xl border text-left flex items-center gap-2 transition-colors ${
                     destination === COMMON_ACCOUNT_ID
                       ? 'border-[#0E5A64] bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4]'
                       : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
                   }`}
                 >
                   <Landmark className="w-4 h-4 shrink-0" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold leading-tight">Cuenta común · Gastos</p>
-                    <p className="text-[11px] opacity-80 truncate">Recibos y compras comunes</p>
-                  </div>
+                  <span className="text-xs font-bold leading-tight truncate">Cuenta común</span>
                 </button>
                 <button
                   type="button"
                   data-testid="contribution-dest-ahorro"
                   aria-pressed={destination === 'ahorro'}
                   onClick={() => handleSelectDestination('ahorro')}
-                  className={`min-h-[54px] px-3.5 py-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-colors ${
+                  className={`min-h-[48px] px-3 py-2 rounded-xl border text-left flex items-center gap-2 transition-colors ${
                     destination === 'ahorro'
                       ? 'border-[#15803D] bg-[#15803D]/10 text-[#15803D] dark:text-[#4ADE80]'
                       : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
                   }`}
                 >
                   <PiggyBank className="w-4 h-4 shrink-0" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold leading-tight">Cuenta de ahorro</p>
-                    <p className="text-[11px] opacity-80 truncate">Saldo único para metas</p>
-                  </div>
+                  <span className="text-xs font-bold leading-tight truncate">Cuenta ahorro</span>
                 </button>
               </div>
             </div>
           )}
 
-          {/* Contributor: self, partner, or Otros in both Sencillo and Avanzado */}
+          {/* Contributor */}
           <div className="space-y-1.5">
             <span className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
               {isWithdrawal ? 'Quién retira' : 'Quién aporta'}
@@ -795,7 +789,7 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
                         data-testid={`contribution-person-${mb.uid}`}
                         aria-pressed={selected}
                         onClick={() => handleSelectContributor(mb.uid)}
-                        className={`min-h-[46px] px-2.5 sm:px-3 rounded-xl border text-xs sm:text-sm font-semibold transition-colors truncate ${
+                        className={`min-h-[44px] px-2.5 rounded-xl border text-xs sm:text-sm font-semibold transition-colors truncate ${
                           selected
                             ? 'border-[#0E5A64] bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4]'
                             : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -812,7 +806,7 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
                       data-testid="contribution-person-other"
                       aria-pressed={isOtherOrigin}
                       onClick={handleSelectOther}
-                      className={`min-h-[46px] px-2.5 sm:px-3 rounded-xl border text-xs sm:text-sm font-semibold transition-colors truncate ${
+                      className={`min-h-[44px] px-2.5 rounded-xl border text-xs sm:text-sm font-semibold transition-colors truncate ${
                         isOtherOrigin
                           ? 'border-[#0E5A64] bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4]'
                           : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -830,7 +824,7 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
                     <UserCheck className="w-3.5 h-3.5 shrink-0" />
                     <span>
                       Aporta <strong>{contributorName}</strong> · Registrado por{' '}
-                      <strong>{recordedByName}</strong> (se guarda por separado, sin suplantar su cuenta).
+                      <strong>{recordedByName}</strong>.
                     </span>
                   </p>
                 )}
@@ -841,8 +835,7 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
                   >
                     <Info className="w-3.5 h-3.5 shrink-0" />
                     <span>
-                      Entra como <strong>Ingresos de otros</strong>: sube el saldo de la cuenta sin
-                      reducir lo pendiente de ninguno ni sumarse a salarios.
+                      Ingreso externo: suma al saldo sin cambiar vuestras cuotas mensuales.
                     </span>
                   </p>
                 )}
@@ -852,36 +845,13 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
                 <span className="font-semibold text-[#0F1F24] dark:text-[#F0F5F6]">
                   {contributorName}
                 </span>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Tu cuenta
-                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">Tu cuenta</span>
               </div>
             )}
           </div>
 
-          {/* Date + derived month */}
+          {/* Amount + Date */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label
-                htmlFor="contribution-date"
-                className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1"
-              >
-                Fecha de la operación
-              </label>
-              <input
-                id="contribution-date"
-                data-testid="contribution-date-input"
-                type="date"
-                required
-                value={date}
-                onChange={(e) => handleDateChange(e.target.value)}
-                className="w-full min-h-[46px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold"
-              />
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                Mes asignado: <strong>{formatMonthLabelES(targetMonthKey)}</strong>
-              </p>
-            </div>
-
             <div>
               <label
                 htmlFor="contribution-amount"
@@ -895,7 +865,6 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
                 type="text"
                 inputMode="decimal"
                 required
-                autoFocus
                 value={amountInput}
                 onChange={(e) => {
                   setAmountInput(e.target.value);
@@ -917,32 +886,43 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
                     onClick={handleApplySuggestion}
                     className="mt-1 text-[11px] font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:underline"
                   >
-                    Usar importe sugerido ({formatEUR(suggestion.suggestedAmount)})
+                    Usar sugerido ({formatEUR(suggestion.suggestedAmount)})
                   </button>
                 )}
             </div>
+
+            <div>
+              <label
+                htmlFor="contribution-date"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1"
+              >
+                Fecha ({formatMonthLabelES(targetMonthKey)})
+              </label>
+              <input
+                id="contribution-date"
+                data-testid="contribution-date-input"
+                type="date"
+                required
+                value={date}
+                onChange={(e) => handleDateChange(e.target.value)}
+                className="w-full min-h-[46px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold"
+              />
+            </div>
           </div>
 
-          {/* Suggestion helper (for aportacion) */}
+          {/* Concise suggestion line */}
           {!isWithdrawal && (
-            <div
+            <p
               data-testid="contribution-suggestion-box"
-              className="rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 text-xs text-slate-600 dark:text-slate-300 space-y-1"
+              className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 rounded-xl px-3 py-2 flex items-start gap-2"
             >
-              <p className="flex items-start gap-1.5">
-                <Info className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4] shrink-0 mt-0.5" />
-                <span>
-                  {loadingForecast
-                    ? `Calculando previsión de ${formatMonthLabelES(targetMonthKey)}...`
-                    : suggestion.explanation}
-                </span>
-              </p>
-              {!loadingForecast && !isOtherOrigin && suggestion.hasForecast && (
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 pl-5">
-                  Puedes cambiar el importe para aportar menos, más o en varias veces.
-                </p>
-              )}
-            </div>
+              <Info className="w-3.5 h-3.5 text-[#0E5A64] dark:text-[#5EEAD4] shrink-0 mt-0.5" />
+              <span>
+                {loadingForecast
+                  ? `Calculando previsión de ${formatMonthLabelES(targetMonthKey)}...`
+                  : suggestion.explanation}
+              </span>
+            </p>
           )}
 
           {/* Optional note / concept */}
@@ -967,19 +947,14 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
                 isWithdrawal
                   ? 'Ej. Reparación coche o gasto puntual'
                   : isOtherOrigin
-                    ? 'Ej. Regalo familiar, devolución o ingreso puntual'
-                    : 'Ej. Transferencia nómina o parte 1/2'
+                    ? 'Ej. Regalo familiar o devolución'
+                    : 'Ej. Transferencia nómina'
               }
               className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
             />
-            {isOtherOrigin && (
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                No hace falta incluir nombres ni datos de terceros.
-              </p>
-            )}
           </div>
 
-          {/* Closed month block (protects both original and target month) */}
+          {/* Closed month block */}
           {isAnyMonthClosed && (
             <div
               role="alert"
@@ -989,10 +964,8 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
               <Lock className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
                 {isOriginalMonthClosed && editingMovement
-                  ? `${formatMonthLabelES(editingMovement.monthKey)} está cerrado y bloqueado. No se puede modificar una aportación de un mes cerrado.`
-                  : isEditing
-                    ? `${formatMonthLabelES(targetMonthKey)} está cerrado y bloqueado. No se puede mover una aportación a un mes cerrado.`
-                    : `${formatMonthLabelES(targetMonthKey)} está cerrado y bloqueado. Elige una fecha de un mes abierto o desbloquea ese mes en Mensual.`}
+                  ? `${formatMonthLabelES(editingMovement.monthKey)} está cerrado y no admite cambios.`
+                  : `${formatMonthLabelES(targetMonthKey)} está cerrado. Elige otro mes o desbloquéalo en Mensual.`}
               </span>
             </div>
           )}
@@ -1017,65 +990,6 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
             </div>
           )}
 
-          {/* Pre-confirm summary */}
-          <div
-            data-testid="contribution-confirm-summary"
-            className="rounded-2xl bg-[#0E5A64]/6 dark:bg-[#2AA1AE]/12 border border-[#0E5A64]/25 p-3.5 space-y-2"
-          >
-            <p className="text-xs font-bold text-[#0E5A64] dark:text-[#5EEAD4] flex items-center gap-1.5">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{isEditing ? 'Resumen de la corrección' : 'Resumen antes de guardar'}</span>
-            </p>
-            <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-              <dt className="text-slate-500 dark:text-slate-400">Destino</dt>
-              <dd className="font-semibold text-right text-[#0F1F24] dark:text-[#F0F5F6]">
-                {destinationLabel}
-              </dd>
-              <dt className="text-slate-500 dark:text-slate-400">
-                {isWithdrawal ? 'Retira' : isOtherOrigin ? 'Origen' : 'Aporta'}
-              </dt>
-              <dd className="font-semibold text-right text-[#0F1F24] dark:text-[#F0F5F6]">
-                {contributorName}
-              </dd>
-              {isEditing ? (
-                <>
-                  <dt className="text-slate-500 dark:text-slate-400">Registrado originalmente</dt>
-                  <dd className="font-semibold text-right text-[#0F1F24] dark:text-[#F0F5F6]">
-                    {originalRecordedByName}
-                  </dd>
-                  <dt className="text-slate-500 dark:text-slate-400">Corregido por</dt>
-                  <dd className="font-semibold text-right text-[#0F1F24] dark:text-[#F0F5F6]">
-                    {recordedByName}
-                  </dd>
-                </>
-              ) : (
-                (isRecordingForPartner || isOtherOrigin) && (
-                  <>
-                    <dt className="text-slate-500 dark:text-slate-400">Registrado por</dt>
-                    <dd className="font-semibold text-right text-[#0F1F24] dark:text-[#F0F5F6]">
-                      {recordedByName}
-                    </dd>
-                  </>
-                )
-              )}
-              <dt className="text-slate-500 dark:text-slate-400">Fecha</dt>
-              <dd className="font-semibold text-right text-[#0F1F24] dark:text-[#F0F5F6]">
-                {isValidLocalDateISO(date) ? formatDateES(date) : '—'}
-              </dd>
-              <dt className="text-slate-500 dark:text-slate-400">Importe</dt>
-              <dd className="font-mono-num font-bold text-right text-[#0F1F24] dark:text-[#F0F5F6]">
-                {validAmount !== null ? formatEUR(validAmount) : '—'}
-              </dd>
-            </dl>
-            <p className="text-[11px] text-slate-600 dark:text-slate-300 pt-1 border-t border-[#0E5A64]/15">
-              {isEditing
-                ? 'Se actualizará el mismo registro conservando su autoría original y recalculando saldos, aportaciones del mes y reparto de metas. No modifica gastos, presupuestos ni liquidaciones.'
-                : isWithdrawal
-                  ? 'Esto anota en Nido una retirada ya hecha en tu banco y recalcula el reparto de metas con el saldo disponible.'
-                  : 'Guardar anota en Nido una transferencia ya realizada en el banco. Nido no mueve dinero ni registra aportaciones automáticas.'}
-            </p>
-          </div>
-
           {errorMsg && (
             <div
               role="alert"
@@ -1088,7 +1002,7 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
           )}
 
           {/* Actions */}
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <div className="flex items-center justify-end gap-2 pt-1">
             <button
               type="button"
               disabled={submitting}
@@ -1101,7 +1015,7 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
               type="submit"
               data-testid="contribution-submit-btn"
               disabled={submitting || isAnyMonthClosed || validAmount === null}
-              className={`min-h-[46px] px-5 rounded-xl text-white text-sm font-bold disabled:opacity-50 transition-colors ${
+              className={`flex-1 sm:flex-none min-h-[46px] px-5 rounded-xl text-white text-sm font-bold disabled:opacity-50 transition-colors ${
                 isWithdrawal
                   ? 'bg-amber-700 hover:bg-amber-800'
                   : 'bg-[#0E5A64] hover:bg-[#0A464E]'
@@ -1110,10 +1024,10 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
               {submitting
                 ? 'Guardando...'
                 : isEditing
-                  ? 'Guardar cambios'
+                  ? `Guardar cambios${validAmount !== null ? ` · ${formatEUR(validAmount)}` : ''}`
                   : isWithdrawal
-                    ? 'Guardar retirada'
-                    : 'Guardar aportación'}
+                    ? `Guardar retirada${validAmount !== null ? ` · ${formatEUR(validAmount)}` : ''}`
+                    : `Guardar aportación${validAmount !== null ? ` · ${formatEUR(validAmount)}` : ''}`}
             </button>
           </div>
         </form>

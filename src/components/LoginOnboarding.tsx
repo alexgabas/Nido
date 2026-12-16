@@ -1,10 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { ArrowRight, HelpCircle, Home, KeyRound, LogOut, ShieldCheck, Users } from 'lucide-react';
 import { useNido } from '../context/NidoContext';
 import { HouseholdSwitchConfirmationRequiredError } from '../repositories/HouseholdRepository';
 import { toUserFriendlyErrorMessage } from '../services/firebase';
 import { ConfirmDialog } from './ConfirmDialog';
-import { ONBOARDING_SEEN_KEY, OnboardingWalkthrough } from './OnboardingWalkthrough';
+import { OnboardingWalkthrough } from './OnboardingWalkthrough';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export const LoginOnboarding: React.FC = () => {
@@ -23,25 +23,12 @@ export const LoginOnboarding: React.FC = () => {
   } = useNido();
 
   const [mode, setMode] = useState<'create' | 'join'>('create');
-  const [householdName, setHouseholdName] = useState('Piso Sant Sadurní');
+  const [householdName, setHouseholdName] = useState('');
   const [inviteCode, setInviteCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [switchConfirm, setSwitchConfirm] = useState<{ code: string; targetName: string } | null>(null);
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
-
-  useEffect(() => {
-    if (!authReady || householdLoading || authUser) return;
-    try {
-      const seen = window.localStorage.getItem(ONBOARDING_SEEN_KEY);
-      const isAutostart = new URLSearchParams(window.location.search).get('autostart') === '1';
-      if (!seen && !isAutostart) {
-        setWalkthroughOpen(true);
-      }
-    } catch {
-      // Ignore storage errors
-    }
-  }, [authReady, householdLoading, authUser]);
 
   const handleGoogleLogin = async () => {
     setErrorMsg(null);
@@ -125,7 +112,7 @@ export const LoginOnboarding: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen flex flex-col justify-between bg-[#F6F8F8] dark:bg-[#0B1316] text-[#0F1F24] dark:text-[#F0F5F6] p-4 sm:p-8">
+    <div className="min-h-screen flex flex-col justify-between bg-[#F6F8F8] dark:bg-[#0B1316] text-[#0F1F24] dark:text-[#F0F5F6] px-4 sm:px-8 pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pt-[max(2rem,env(safe-area-inset-top,0px))] pb-[max(1rem,env(safe-area-inset-bottom,0px))] sm:pb-[max(2rem,env(safe-area-inset-bottom,0px))]">
       <header className="max-w-5xl w-full mx-auto flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-xl bg-[#0E5A64] text-white flex items-center justify-center font-display font-bold text-lg">
@@ -136,6 +123,7 @@ export const LoginOnboarding: React.FC = () => {
         <div className="flex items-center gap-2">
           <button
             type="button"
+            aria-label="Cómo funciona Nido"
             onClick={() => setWalkthroughOpen(true)}
             className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 transition-colors"
           >
@@ -153,19 +141,19 @@ export const LoginOnboarding: React.FC = () => {
         </div>
       </header>
 
-      <main className="max-w-5xl w-full mx-auto my-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-        <section className="lg:col-span-6 space-y-5">
+      <main className="max-w-5xl w-full mx-auto my-6 sm:my-8 grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center">
+        <section className="order-2 lg:order-1 lg:col-span-6 space-y-5">
           <p className="text-sm font-medium text-[#0E5A64] dark:text-[#5EEAD4]">
-            Economía compartida en pareja · Sant Sadurní d’Anoia
+            Economía compartida en pareja
           </p>
-          <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight leading-tight text-[#0F1F24] dark:text-[#F0F5F6]">
-            Vuestro piso, vuestras cuentas claras y sin sorpresas a fin de mes.
+          <h1 className="font-display text-2xl sm:text-4xl font-bold tracking-tight leading-tight text-[#0F1F24] dark:text-[#F0F5F6]">
+            Vuestro hogar, vuestras cuentas claras y sin sorpresas a fin de mes.
           </h1>
-          <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
-            Organizad la mudanza, el reparto proporcional al salario, los gastos fijos del hogar y vuestras metas de ahorro en tiempo real desde el móvil.
+          <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
+            Organizad los gastos compartidos, el reparto proporcional al salario, la lista de la compra y vuestras metas de ahorro en tiempo real desde cualquier dispositivo.
           </p>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
             <div className="rounded-xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-4 space-y-1">
               <Users className="w-5 h-5 text-[#0E5A64] dark:text-[#5EEAD4]" />
               <p className="text-sm font-semibold">En tiempo real</p>
@@ -175,22 +163,22 @@ export const LoginOnboarding: React.FC = () => {
             </div>
             <div className="rounded-xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-4 space-y-1">
               <ShieldCheck className="w-5 h-5 text-[#0E5A64] dark:text-[#5EEAD4]" />
-              <p className="text-sm font-semibold">Checklist Catalunya</p>
+              <p className="text-sm font-semibold">Privado y sin coste</p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Fianza INCASÒL, zona tensionada y mobiliario IKEA.
+                Sin conexiones bancarias de pago y con gastos privados protegidos.
               </p>
             </div>
             <div className="rounded-xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-4 space-y-1">
               <KeyRound className="w-5 h-5 text-[#0E5A64] dark:text-[#5EEAD4]" />
               <p className="text-sm font-semibold">Funciona offline</p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                App instalable con caché local y copias JSON.
+                Caché local persistente para apuntar gastos incluso sin cobertura.
               </p>
             </div>
           </div>
         </section>
 
-        <section className="lg:col-span-6">
+        <section className="order-1 lg:order-2 lg:col-span-6">
           <div className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-6 sm:p-8 space-y-6">
             {(errorMsg || householdError) && (
               <div
@@ -296,11 +284,11 @@ export const LoginOnboarding: React.FC = () => {
                         required
                         value={householdName}
                         onChange={(e) => setHouseholdName(e.target.value)}
-                        placeholder="Ej. Piso Sant Sadurní"
+                        placeholder="Ej. Nuestro piso"
                         className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-2 focus:outline-[#0E5A64]"
                       />
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Se creará con la lista inicial de mudanza Catalunya, mobiliario IKEA y metas base.
+                        Se creará con plantillas habituales, checklist inicial de mudanza y metas base.
                       </p>
                     </div>
                     <button
@@ -324,11 +312,11 @@ export const LoginOnboarding: React.FC = () => {
                         required
                         value={inviteCode}
                         onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
-                        placeholder="Ej. SNT26A"
+                        placeholder="Ej. ABC123"
                         className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-base tracking-widest uppercase focus:outline-2 focus:outline-[#0E5A64]"
                       />
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Pide a tu pareja el código desde la pestaña Ajustes. Máximo 2 personas por hogar.
+                        Pide a tu pareja el código desde Inicio o desde su menú de Nido. Máximo 2 personas por hogar.
                       </p>
                     </div>
                     <button
@@ -356,7 +344,7 @@ export const LoginOnboarding: React.FC = () => {
         title="Cambiar de hogar activo"
         description={
           switchConfirm
-            ? `Ahora perteneces a "${switchConfirm.targetName}". Tu cuenta ya pertenece a otro hogar. Si continúas, pasarás a usar "${switchConfirm.targetName}" como hogar activo.`
+            ? `Tu cuenta ya pertenece a otro hogar. Si continúas, pasarás a usar "${switchConfirm.targetName}" como hogar activo.`
             : ''
         }
         confirmLabel="Cambiar de hogar"

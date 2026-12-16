@@ -8,11 +8,13 @@ import {
   Download,
   FileSpreadsheet,
   Lock,
+  MoreHorizontal,
   Pencil,
   Plus,
   RefreshCw,
   Scale,
   Search,
+  Sparkles,
   Trash2,
   Unlock,
   Upload,
@@ -211,6 +213,32 @@ export const MensualView: React.FC = () => {
   const [simSavingsError, setSimSavingsError] = useState<string | null>(null);
   const simSavingsSeqRef = useRef(0);
 
+  // Sub-tabs para evitar scroll infinito y separar flujos (Movimientos vs Cuenta común vs Plan vs Análisis)
+  const [simpleSubTab, setSimpleSubTab] = useState<'movimientos' | 'resumen'>('movimientos');
+  const [advancedSubTab, setAdvancedSubTab] = useState<
+    'movimientos' | 'cuenta_comun' | 'plan' | 'analisis'
+  >('movimientos');
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [moreMenuOpen]);
+
   const closure = monthClosures.find((c) => c.monthKey === selectedMonthKey) ?? null;
   const isClosed = Boolean(closure);
 
@@ -236,17 +264,20 @@ export const MensualView: React.FC = () => {
       return;
     }
     if (uiMode !== 'avanzado' || focusMensualSection !== 'plantillas') return;
+    setAdvancedSubTab('plan');
     const prefersReduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    plantillasSectionRef.current?.scrollIntoView({
-      behavior: prefersReduced ? 'auto' : 'smooth',
-      block: 'start',
-    });
+    window.setTimeout(() => {
+      plantillasSectionRef.current?.scrollIntoView({
+        behavior: prefersReduced ? 'auto' : 'smooth',
+        block: 'start',
+      });
+    }, 80);
     clearFocusMensualSection();
   }, [uiMode, focusMensualSection, clearFocusMensualSection]);
 
-  // Aplicar navegación con filtros / sección recibida desde «Pregúntale a Nido» sin cambiar de modo
+  // Aplicar navegación con filtros / sección recibida desde «Pregúntale a Nido» o CSV sin cambiar de modo
   useEffect(() => {
     if (!pendingMensualNavigation) return;
     const nav = pendingMensualNavigation;
@@ -272,10 +303,15 @@ export const MensualView: React.FC = () => {
     const behavior: ScrollBehavior = prefersReduced ? 'auto' : 'smooth';
 
     if (nav.section === 'budget') {
-      if (uiMode === 'avanzado' && !closedMonthKeysRef.current.has(targetMonth)) {
-        setBudgetModalOpen(true);
+      if (uiMode === 'avanzado') {
+        setAdvancedSubTab('plan');
+        if (!closedMonthKeysRef.current.has(targetMonth)) {
+          setBudgetModalOpen(true);
+        }
       }
     } else if (nav.section === 'common_account') {
+      if (uiMode === 'avanzado') setAdvancedSubTab('cuenta_comun');
+      else setSimpleSubTab('resumen');
       window.setTimeout(() => {
         if (nav.highlightAccountMovementId) {
           const rowEl = document.querySelector(
@@ -289,13 +325,18 @@ export const MensualView: React.FC = () => {
         commonAccountSectionRef.current?.scrollIntoView({ behavior, block: 'start' });
       }, 120);
     } else if (nav.section === 'plantillas' && uiMode === 'avanzado') {
+      setAdvancedSubTab('plan');
       window.setTimeout(() => {
         plantillasSectionRef.current?.scrollIntoView({ behavior, block: 'start' });
       }, 80);
     } else if (nav.section === 'transactions') {
+      if (uiMode === 'avanzado') setAdvancedSubTab('movimientos');
+      else setSimpleSubTab('movimientos');
       window.setTimeout(() => {
         if (nav.highlightTxId) {
-          const rowEl = document.querySelector(`[data-testid="tx-row-${nav.highlightTxId}"]`);
+          const rowEl = document.querySelector(
+            `[data-testid="tx-row-${nav.highlightTxId}"], [data-testid="tx-card-${nav.highlightTxId}"]`
+          );
           if (rowEl) {
             rowEl.scrollIntoView({ behavior, block: 'center' });
             return;
@@ -391,13 +432,16 @@ export const MensualView: React.FC = () => {
   );
 
   const scrollToTemplatesSection = () => {
+    setAdvancedSubTab('plan');
     const prefersReduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    plantillasSectionRef.current?.scrollIntoView({
-      behavior: prefersReduced ? 'auto' : 'smooth',
-      block: 'start',
-    });
+    window.setTimeout(() => {
+      plantillasSectionRef.current?.scrollIntoView({
+        behavior: prefersReduced ? 'auto' : 'smooth',
+        block: 'start',
+      });
+    }, 60);
   };
 
   const handleSavePlannedCommonCategories = async (categoryIds: string[]) => {
@@ -1458,41 +1502,142 @@ export const MensualView: React.FC = () => {
     });
 
     return (
-      <div className="space-y-5 max-w-2xl mx-auto">
+      <div className="space-y-4 max-w-2xl mx-auto">
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
             aria-label="Mes anterior"
             onClick={() => setSelectedMonthKey(shiftMonthKey(selectedMonthKey, -1))}
-            className="min-h-[46px] min-w-[46px] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] flex items-center justify-center"
+            className="min-h-[44px] min-w-[44px] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] flex items-center justify-center"
           >
             <ChevronLeft className="w-5 h-5" />
           </button>
-          <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-center">
-            {formatMonthLabelES(selectedMonthKey)}
-          </h1>
+          <div className="text-center min-w-0">
+            <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight">
+              {formatMonthLabelES(selectedMonthKey)}
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              {formatEUR(monthlyPlanSummary.registeredTotal)} · {secondPersonBalanceText}
+            </p>
+          </div>
           <button
             type="button"
             aria-label="Mes siguiente"
             onClick={() => setSelectedMonthKey(shiftMonthKey(selectedMonthKey, 1))}
-            className="min-h-[46px] min-w-[46px] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] flex items-center justify-center"
+            className="min-h-[44px] min-w-[44px] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] flex items-center justify-center"
           >
             <ChevronRight className="w-5 h-5" />
           </button>
         </div>
 
-        {isClosed ? (
-          <div className="rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3 text-sm">
-            <div className="flex items-center gap-2.5 min-w-0">
+        {/* Clean 2-tab switch for Sencillo */}
+        <div
+          role="tablist"
+          aria-label="Secciones de Mensual"
+          className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={simpleSubTab === 'movimientos'}
+            onClick={() => setSimpleSubTab('movimientos')}
+            className={`min-h-[42px] rounded-xl text-xs sm:text-sm font-semibold transition-colors ${
+              simpleSubTab === 'movimientos'
+                ? 'bg-white dark:bg-[#132025] text-[#0E5A64] dark:text-[#5EEAD4] shadow-xs'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            Movimientos ({simpleList.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={simpleSubTab === 'resumen'}
+            onClick={() => setSimpleSubTab('resumen')}
+            className={`min-h-[42px] rounded-xl text-xs sm:text-sm font-semibold transition-colors ${
+              simpleSubTab === 'resumen'
+                ? 'bg-white dark:bg-[#132025] text-[#0E5A64] dark:text-[#5EEAD4] shadow-xs'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            Resumen y cuenta
+          </button>
+        </div>
+
+        {isClosed && (
+          <div className="rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
               <Lock className="w-4 h-4 text-slate-500 shrink-0" />
-              <span>Este mes ya está cerrado y no se puede cambiar.</span>
+              <span>Este mes está cerrado y bloqueado.</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setGuidedCloseOpen(true)}
+              className="font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:underline"
+            >
+              Ver resumen de cierre
+            </button>
+          </div>
+        )}
+
+        {simpleSubTab === 'resumen' && (
+          <div className="space-y-4">
+            <MonthlySummaryCard
+              summary={monthlyPlanSummary}
+              uiMode="sencillo"
+              isClosed={isClosed}
+              secondPersonBalanceText={secondPersonBalanceText}
+              isPeaceBalance={balance.owesDirection === 'peace'}
+              personalMonthTotal={personalMonthTotal}
+              commonAccountMonthlyNeed={commonMonthlySummary.totalMonthlyNeed}
+            />
+
+            <MonthlyWhatChangedCard
+              uiMode="sencillo"
+              items={monthlyInsights.items}
+              loading={insightsLoading}
+              error={insightsError}
+              onRetry={() => void loadSharedTransactionsForInsights(true)}
+            />
+
+            <div ref={commonAccountSectionRef}>
+              <CommonAccountRadarCard
+                monthKey={selectedMonthKey}
+                transactions={monthTransactions}
+                allTransactions={allKnownTransactionsForBalance}
+                accountMovements={accountMovements}
+                recurring={recurring}
+                budget={budget}
+                uiMode="sencillo"
+                isClosed={isClosed}
+                closedMonthKeys={closedMonthKeys}
+                effectiveSplitPctA={effectiveSplitPctA}
+                shortNameA={shortNameA}
+                shortNameB={shortNameB}
+                hasPartner={Boolean(memberB)}
+                plannedCategoryIds={plannedCommonCategories}
+                accountBalance={commonAccountBalance}
+                legacyManualBalanceSuggestion={manualCommonBalance}
+                memberLabel={memberLabel}
+                onSavePlannedCategories={handleSavePlannedCommonCategories}
+                onSaveOpeningBalance={handleSaveCommonOpeningBalance}
+                onEditAccountMovement={(movement) =>
+                  openContributionModal({ editingMovement: movement })
+                }
+                onDeleteAccountMovement={handleDeleteCommonAccountMovement}
+                onConfirmTransactionCharge={handleConfirmTransactionCharge}
+                onOpenContributionModal={() =>
+                  openContributionModal({ initialDestination: COMMON_ACCOUNT_ID })
+                }
+              />
             </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 data-testid="mensual-sencillo-record-contribution-btn"
                 onClick={() => openContributionModal({ initialDestination: COMMON_ACCOUNT_ID })}
-                className="min-h-[44px] px-3.5 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs font-bold flex items-center gap-1.5"
+                className="min-h-[42px] px-3.5 rounded-xl border border-[#0E5A64]/35 bg-[#0E5A64]/8 text-[#0E5A64] dark:text-[#5EEAD4] text-xs font-bold inline-flex items-center gap-1.5"
               >
                 <ArrowUpCircle className="w-4 h-4" />
                 <span>Registrar aportación</span>
@@ -1500,169 +1645,60 @@ export const MensualView: React.FC = () => {
               <button
                 type="button"
                 onClick={openAnnualBalanceView}
-                className="min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#132025] text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
               >
                 <BarChart3 className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
                 <span>Balance anual</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setGuidedCloseOpen(true)}
-                className="min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#132025] text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                Ver resumen de cierre
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              data-testid="mensual-sencillo-record-contribution-btn"
-              onClick={() => openContributionModal({ initialDestination: COMMON_ACCOUNT_ID })}
-              className="min-h-[44px] px-4 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs font-bold flex items-center gap-1.5"
-            >
-              <ArrowUpCircle className="w-4 h-4" />
-              <span>Registrar aportación</span>
-            </button>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={openAnnualBalanceView}
-                className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                <BarChart3 className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
-                <span>Balance anual</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setGuidedCloseOpen(true)}
-                className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                <Lock className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
-                <span>Cerrar mes</span>
-              </button>
+              {!isClosed && (
+                <button
+                  type="button"
+                  onClick={() => setGuidedCloseOpen(true)}
+                  className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  <Lock className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
+                  <span>Cerrar mes</span>
+                </button>
+              )}
             </div>
           </div>
         )}
 
-        <MonthlySummaryCard
-          summary={monthlyPlanSummary}
-          uiMode="sencillo"
-          isClosed={isClosed}
-          secondPersonBalanceText={secondPersonBalanceText}
-          isPeaceBalance={balance.owesDirection === 'peace'}
-          personalMonthTotal={personalMonthTotal}
-          commonAccountMonthlyNeed={commonMonthlySummary.totalMonthlyNeed}
-        />
+        {simpleSubTab === 'movimientos' && (
+          <div className="space-y-4">
+            {!isClosed && missingRecurring.length > 0 && (
+              <div className="rounded-2xl bg-[#0E5A64]/8 dark:bg-[#2AA1AE]/12 border border-[#0E5A64]/20 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[#0F1F24] dark:text-[#F0F5F6] font-medium">
+                  Quedan <strong>{missingRecurring.length}</strong> recibos previstos este mes.
+                </span>
+                <button
+                  type="button"
+                  disabled={generatingTemplates}
+                  onClick={() => void handleGenerateFromTemplates()}
+                  className="min-h-[38px] px-3 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white font-semibold disabled:opacity-50"
+                >
+                  {generatingTemplates ? 'Generando...' : 'Generar previstos'}
+                </button>
+              </div>
+            )}
 
-        <MonthlyWhatChangedCard
-          uiMode="sencillo"
-          items={monthlyInsights.items}
-          loading={insightsLoading}
-          error={insightsError}
-          onRetry={() => void loadSharedTransactionsForInsights(true)}
-        />
-
-        <AskNidoCard
-          householdId={householdId}
-          viewerUid={currentUserProfile?.uid ?? null}
-          repo={repo}
-          uiMode="sencillo"
-          selectedMonthKey={selectedMonthKey}
-          todayISO={todayISO}
-          viewerIsMemberA={viewerIsMemberA}
-          memberAUid={memberA?.uid || ''}
-          memberBUid={memberB?.uid || ''}
-          shortNameA={shortNameA}
-          shortNameB={shortNameB}
-          hasPartner={Boolean(memberB)}
-          effectiveSplitPctA={effectiveSplitPctA}
-          monthTransactions={monthTransactions}
-          recentTransactions={recentTransactions}
-          cachedSharedTransactions={cachedSharedTxForInsights}
-          closedMonthKeys={closedMonthKeys}
-          recurring={recurring}
-          selectedMonthBudget={budget}
-          plannedCommonCategoryIds={plannedCommonCategories}
-          manualBalance={manualCommonBalance}
-          categoryRegistry={categoryRegistry}
-          expenseSplitRules={household?.expenseSplitRules ?? null}
-          settings={household?.settings ?? null}
-          incomeConfig={household?.incomeConfig ?? null}
-          habitualSavingsPlan={household?.habitualSavingsPlan ?? null}
-          onAction={handleAskNidoAction}
-        />
-
-        <div ref={commonAccountSectionRef}>
-          <CommonAccountRadarCard
-            monthKey={selectedMonthKey}
-            transactions={monthTransactions}
-            allTransactions={allKnownTransactionsForBalance}
-            accountMovements={accountMovements}
-            recurring={recurring}
-            budget={budget}
-            uiMode="sencillo"
-            isClosed={isClosed}
-            closedMonthKeys={closedMonthKeys}
-            effectiveSplitPctA={effectiveSplitPctA}
-            shortNameA={shortNameA}
-            shortNameB={shortNameB}
-            hasPartner={Boolean(memberB)}
-            plannedCategoryIds={plannedCommonCategories}
-            accountBalance={commonAccountBalance}
-            legacyManualBalanceSuggestion={manualCommonBalance}
-            memberLabel={memberLabel}
-            onSavePlannedCategories={handleSavePlannedCommonCategories}
-            onSaveOpeningBalance={handleSaveCommonOpeningBalance}
-            onEditAccountMovement={(movement) =>
-              openContributionModal({ editingMovement: movement })
-            }
-            onDeleteAccountMovement={handleDeleteCommonAccountMovement}
-            onConfirmTransactionCharge={handleConfirmTransactionCharge}
-            onOpenContributionModal={() =>
-              openContributionModal({ initialDestination: COMMON_ACCOUNT_ID })
-            }
-          />
-        </div>
-
-        <MonthlyCalendarSection
-          monthKey={selectedMonthKey}
-          transactions={monthTransactions}
-          recurring={recurring}
-          uiMode="sencillo"
-          isClosed={isClosed}
-          memberLabel={memberLabel}
-          effectiveSplitPctA={effectiveSplitPctA}
-          onAddExpenseForDay={(prefill) => {
-            setEditingTx(null);
-            setTxPrefill(prefill);
-            setTxModalOpen(true);
-          }}
-          onEditTransaction={(tx) => {
-            setTxPrefill(null);
-            setEditingTx(tx);
-            setTxModalOpen(true);
-          }}
-        />
-
-        <section
-          ref={transactionsSectionRef}
-          data-testid="mensual-sencillo-tx-section"
-          className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-display text-base font-bold">Gastos ({simpleList.length})</h2>
-            {hasActiveSimpleFilter && (
-              <div
-                data-testid="mensual-sencillo-active-filter"
-                className="flex flex-wrap items-center gap-2 text-xs"
-              >
-                <span className="px-2.5 py-1 rounded-lg bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4] font-semibold">
-                  Filtro:{' '}
-                  {[
-                    categoryFilter !== 'todas' ? categoryRegistry.getLabel(categoryFilter) : null,
-                    payerFilter !== 'todos' ? `Pagó ${memberLabel(payerFilter)}` : null,
+            <section
+              ref={transactionsSectionRef}
+              data-testid="mensual-sencillo-tx-section"
+              className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-display text-base font-bold">Gastos ({simpleList.length})</h2>
+                {hasActiveSimpleFilter && (
+                  <div
+                    data-testid="mensual-sencillo-active-filter"
+                    className="flex flex-wrap items-center gap-2 text-xs"
+                  >
+                    <span className="px-2.5 py-1 rounded-lg bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4] font-semibold">
+                      Filtro:{' '}
+                      {[
+                        categoryFilter !== 'todas' ? categoryRegistry.getLabel(categoryFilter) : null,
+                        payerFilter !== 'todos' ? `Pagó ${memberLabel(payerFilter)}` : null,
                   ]
                     .filter(Boolean)
                     .join(' · ')}
@@ -1775,7 +1811,9 @@ export const MensualView: React.FC = () => {
               })}
             </ul>
           )}
-        </section>
+            </section>
+          </div>
+        )}
 
         <QuickExpenseModal
           open={txModalOpen}
@@ -1827,23 +1865,23 @@ export const MensualView: React.FC = () => {
 
   // ─── MODO AVANZADO ──────────────────────────────────────────────────────────
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div className="flex items-center gap-2">
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
             aria-label="Mes anterior"
             onClick={() => setSelectedMonthKey(shiftMonthKey(selectedMonthKey, -1))}
-            className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] flex items-center justify-center hover:bg-slate-50 dark:hover:bg-slate-800"
+            className="min-h-[42px] min-w-[42px] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] flex items-center justify-center hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
           >
             <ChevronLeft className="w-5 h-5" />
           </button>
-          <div className="px-2">
-            <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight">
+          <div className="px-1.5 min-w-0">
+            <h1 className="font-display text-lg sm:text-2xl font-bold tracking-tight truncate">
               {formatMonthLabelES(selectedMonthKey)}
             </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Reparto vigente: {shortNameA} {effectiveSplitPctA}% · {shortNameB}{' '}
+            <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">
+              Reparto {shortNameA} {effectiveSplitPctA}% · {shortNameB}{' '}
               {Math.round((100 - effectiveSplitPctA) * 10) / 10}%
             </p>
           </div>
@@ -1851,109 +1889,227 @@ export const MensualView: React.FC = () => {
             type="button"
             aria-label="Mes siguiente"
             onClick={() => setSelectedMonthKey(shiftMonthKey(selectedMonthKey, 1))}
-            className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] flex items-center justify-center hover:bg-slate-50 dark:hover:bg-slate-800"
+            className="min-h-[42px] min-w-[42px] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] flex items-center justify-center hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
           >
             <ChevronRight className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0" ref={moreMenuRef}>
+          {!isClosed && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingTx(null);
+                setTxPrefill(null);
+                setTxModalOpen(true);
+              }}
+              className="hidden sm:inline-flex min-h-[42px] px-3.5 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs font-bold items-center gap-1.5 transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Añadir gasto</span>
+            </button>
+          )}
+
           <button
             type="button"
             data-testid="mensual-avanzado-record-contribution-btn"
             onClick={() => openContributionModal({ initialDestination: COMMON_ACCOUNT_ID })}
-            className="min-h-[44px] px-3.5 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
+            className="hidden lg:inline-flex min-h-[42px] px-3 rounded-xl border border-[#0E5A64]/35 bg-[#0E5A64]/8 text-[#0E5A64] dark:text-[#5EEAD4] text-xs font-bold items-center gap-1.5 hover:bg-[#0E5A64]/15 transition-colors"
           >
             <ArrowUpCircle className="w-4 h-4" />
-            <span>Registrar aportación</span>
+            <span>Aportar</span>
           </button>
-          <button
-            type="button"
-            onClick={openAnnualBalanceView}
-            className="min-h-[44px] px-3.5 rounded-xl border border-[#0E5A64]/40 dark:border-[#5EEAD4]/40 bg-[#0E5A64]/5 dark:bg-[#5EEAD4]/10 text-[#0E5A64] dark:text-[#5EEAD4] text-xs font-semibold flex items-center gap-1.5 hover:bg-[#0E5A64]/10 dark:hover:bg-[#5EEAD4]/15 transition-colors"
-          >
-            <BarChart3 className="w-4 h-4" />
-            <span>Balance anual</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const next = !globalSearchOpen;
-              setGlobalSearchOpen(next);
-              if (next) void loadHistoryOnDemand(false);
-            }}
-            className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors ${
-              globalSearchOpen
-                ? 'border-[#0E5A64] bg-[#0E5A64] text-white'
-                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] hover:bg-slate-50 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Search className="w-4 h-4" />
-            <span>Búsqueda global</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setCsvImportOpen(true)}
-            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
-          >
-            <Upload className="w-4 h-4" />
-            <span>Importar CSV banco</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleExportCSV}
-            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold flex items-center gap-1.5"
-          >
-            <FileSpreadsheet className="w-4 h-4" />
-            <span>CSV</span>
-          </button>
-          <button
-            type="button"
-            disabled={exportingPdf}
-            onClick={() => void handleExportPDF()}
-            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
-          >
-            <Download className="w-4 h-4" />
-            <span>{exportingPdf ? 'Generando PDF...' : 'PDF'}</span>
-          </button>
-          {!isClosed ? (
+
+          <div className="relative">
             <button
               type="button"
-              onClick={() => setGuidedCloseOpen(true)}
-              className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+              aria-label="Más acciones de Mensual"
+              aria-expanded={moreMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => setMoreMenuOpen((v) => !v)}
+              className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
             >
-              <Lock className="w-4 h-4" />
-              <span>Cerrar mes</span>
+              <MoreHorizontal className="w-4 h-4" />
+              <span className="hidden sm:inline">Acciones</span>
             </button>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={() => setGuidedCloseOpen(true)}
-                className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+
+            {moreMenuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 mt-2 w-60 rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 shadow-xl p-1.5 space-y-0.5 z-40"
               >
-                <Lock className="w-4 h-4 text-slate-500" />
-                <span>Ver resumen de cierre</span>
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!householdId || !currentUserProfile) return;
-                  try {
-                    await repo.reopenMonth(householdId, selectedMonthKey, currentUserProfile);
-                    showToast(`Mes ${selectedMonthKey} desbloqueado`);
-                  } catch (err) {
-                    showToast(toUserFriendlyErrorMessage(err, 'No se pudo desbloquear el mes.'));
-                  }
-                }}
-                className="min-h-[44px] px-3.5 rounded-xl bg-amber-500/15 text-amber-800 dark:text-amber-300 text-xs font-semibold flex items-center gap-1.5"
-              >
-                <Unlock className="w-4 h-4" />
-                <span>Desbloquear mes</span>
-              </button>
-            </>
-          )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    openContributionModal({ initialDestination: COMMON_ACCOUNT_ID });
+                  }}
+                  className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <ArrowUpCircle className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
+                  <span>Registrar aportación</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    const next = !globalSearchOpen;
+                    setGlobalSearchOpen(next);
+                    if (next) void loadHistoryOnDemand(false);
+                  }}
+                  className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <Search className="w-4 h-4 text-slate-500" />
+                  <span>{globalSearchOpen ? 'Cerrar búsqueda global' : 'Búsqueda global'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    openAnnualBalanceView();
+                  }}
+                  className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <BarChart3 className="w-4 h-4 text-slate-500" />
+                  <span>Balance anual</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setSimulatorOpen(true);
+                  }}
+                  className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <Sparkles className="w-4 h-4 text-slate-500" />
+                  <span>Simular un mes</span>
+                </button>
+                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setCsvImportOpen(true);
+                  }}
+                  className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <Upload className="w-4 h-4 text-slate-500" />
+                  <span>Importar CSV banco</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    handleExportCSV();
+                  }}
+                  className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-slate-500" />
+                  <span>Exportar CSV</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={exportingPdf}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    void handleExportPDF();
+                  }}
+                  className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 disabled:opacity-50"
+                >
+                  <Download className="w-4 h-4 text-slate-500" />
+                  <span>{exportingPdf ? 'Generando PDF...' : 'Exportar PDF'}</span>
+                </button>
+                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                {!isClosed ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setGuidedCloseOpen(true);
+                    }}
+                    className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                  >
+                    <Lock className="w-4 h-4 text-slate-500" />
+                    <span>Cerrar mes</span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        setGuidedCloseOpen(true);
+                      }}
+                      className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <Lock className="w-4 h-4 text-slate-500" />
+                      <span>Ver resumen de cierre</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={async () => {
+                        setMoreMenuOpen(false);
+                        if (!householdId || !currentUserProfile) return;
+                        try {
+                          await repo.reopenMonth(householdId, selectedMonthKey, currentUserProfile);
+                          showToast(`Mes ${selectedMonthKey} desbloqueado`);
+                        } catch (err) {
+                          showToast(toUserFriendlyErrorMessage(err, 'No se pudo desbloquear el mes.'));
+                        }
+                      }}
+                      className="w-full min-h-[42px] px-3 rounded-xl text-left text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 flex items-center gap-2.5"
+                    >
+                      <Unlock className="w-4 h-4" />
+                      <span>Desbloquear mes</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
         </div>
+      </div>
+
+      {/* 4 clean sub-tabs for Avanzado */}
+      <div
+        role="tablist"
+        aria-label="Secciones de Mensual"
+        className="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800"
+      >
+        {(
+          [
+            { id: 'movimientos', label: `Gastos (${monthTransactions.length})` },
+            { id: 'cuenta_comun', label: 'Cuenta común' },
+            { id: 'plan', label: 'Plan y fijos' },
+            { id: 'analisis', label: 'Análisis' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={advancedSubTab === tab.id}
+            onClick={() => setAdvancedSubTab(tab.id)}
+            className={`min-h-[42px] px-1.5 rounded-xl text-xs sm:text-sm font-semibold transition-colors truncate ${
+              advancedSubTab === tab.id
+                ? 'bg-white dark:bg-[#132025] text-[#0E5A64] dark:text-[#5EEAD4] shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
       </div>
 
       {pdfExportError && (
@@ -2050,260 +2206,274 @@ export const MensualView: React.FC = () => {
         </div>
       )}
 
-      <section className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
-              <Scale className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
-              <span>SALDO ENTRE PAREJA</span>
-            </div>
-            <p
-              className={`font-display text-2xl sm:text-3xl font-bold ${
-                balance.owesDirection === 'peace'
-                  ? 'text-[#15803D] dark:text-[#4ADE80]'
-                  : 'text-[#0F1F24] dark:text-[#F0F5F6]'
-              }`}
-            >
-              {balance.summaryText}
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              Total mes: {formatEUR(balance.totalSpent)} · {shortNameA} pagó {formatEUR(balance.paidA)}{' '}
-              (corresponde {formatEUR(balance.shareA)}) · {shortNameB} pagó {formatEUR(balance.paidB)}{' '}
-              (corresponde {formatEUR(balance.shareB)})
-              {balance.paidComun > 0 ? ` · Cuenta común: ${formatEUR(balance.paidComun)}` : ''}
-            </p>
-            {personalMonthTotal > 0 && (
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Incluye {formatEUR(personalMonthTotal)} en gastos personales tuyos (excluidos del saldo y totales del hogar).
-              </p>
-            )}
-          </div>
+      {/* SUB-TAB 1: GASTOS Y SALDO */}
+      {advancedSubTab === 'movimientos' && (
+        <div className="space-y-4">
+          <section className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-3">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  <Scale className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
+                  <span>Saldo entre pareja</span>
+                </div>
+                <p
+                  className={`font-display text-xl sm:text-2xl font-bold ${
+                    balance.owesDirection === 'peace'
+                      ? 'text-[#15803D] dark:text-[#4ADE80]'
+                      : 'text-[#0F1F24] dark:text-[#F0F5F6]'
+                  }`}
+                >
+                  {balance.summaryText}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  Total mes: <strong>{formatEUR(balance.totalSpent)}</strong> · {shortNameA}{' '}
+                  {formatEUR(balance.paidA)} / {shortNameB} {formatEUR(balance.paidB)}
+                  {balance.paidComun > 0 ? ` · Común ${formatEUR(balance.paidComun)}` : ''}
+                </p>
+                {personalMonthTotal > 0 && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    +{formatEUR(personalMonthTotal)} privados tuyos (fuera del reparto).
+                  </p>
+                )}
+              </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {balance.owesDirection !== 'peace' && memberB && !isClosed && (
-              <button
-                type="button"
-                onClick={() => void handleRegisterSettlement()}
-                className="min-h-[44px] px-4 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Registrar liquidación</span>
-              </button>
-            )}
-            {!isClosed && (
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingTx(null);
-                  setTxPrefill(null);
-                  setTxModalOpen(true);
-                }}
-                className="min-h-[44px] px-4 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Añadir gasto</span>
-              </button>
-            )}
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {balance.owesDirection !== 'peace' && memberB && !isClosed && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRegisterSettlement()}
+                    className="min-h-[40px] px-3.5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold flex items-center gap-1.5"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Liquidar saldo</span>
+                  </button>
+                )}
+                {!isClosed && missingRecurring.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={generatingTemplates}
+                    onClick={() => void handleGenerateFromTemplates()}
+                    className="min-h-[40px] px-3.5 rounded-xl border border-[#0E5A64] text-[#0E5A64] dark:text-[#5EEAD4] dark:border-[#5EEAD4] text-xs font-semibold flex items-center gap-1.5 hover:bg-[#0E5A64]/5 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${generatingTemplates ? 'animate-spin' : ''}`} />
+                    <span>
+                      {generatingTemplates
+                        ? 'Generando...'
+                        : `Generar ${missingRecurring.length} fijos`}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
+
+          <div ref={transactionsSectionRef}>
+            <TransactionsTableSection
+              selectedMonthKey={selectedMonthKey}
+              monthTransactionsCount={monthTransactions.length}
+              filteredTransactions={filteredAndSortedTransactions}
+              isClosed={isClosed}
+              txSearch={txSearch}
+              categoryFilter={categoryFilter}
+              payerFilter={payerFilter}
+              selectedTxIds={selectedTxIds}
+              memberA={memberA}
+              memberB={memberB}
+              effectiveSplitPctA={effectiveSplitPctA}
+              memberLabel={memberLabel}
+              onTxSearchChange={setTxSearch}
+              onCategoryFilterChange={setCategoryFilter}
+              onPayerFilterChange={setPayerFilter}
+              onSortClick={handleSortClick}
+              onToggleSelectAll={(checked) => {
+                if (checked) {
+                  setSelectedTxIds(new Set(filteredAndSortedTransactions.map((t) => t.id)));
+                } else {
+                  setSelectedTxIds(new Set());
+                }
+              }}
+              onToggleSelectOne={(id, checked) => {
+                setSelectedTxIds((prev) => {
+                  const next = new Set(prev);
+                  if (checked) next.add(id);
+                  else next.delete(id);
+                  return next;
+                });
+              }}
+              onBulkDeleteRequest={() => setConfirmBulkDeleteTx(true)}
+              onSaveInlineEdit={handleSaveInlineEdit}
+              onOpenEditModal={(tx) => {
+                setTxPrefill(null);
+                setEditingTx(tx);
+                setTxModalOpen(true);
+              }}
+              onDeleteRequest={(tx) => setDeleteTarget({ kind: 'tx', item: tx })}
+              onConfirmTransactionCharge={handleConfirmTransactionCharge}
+              highlightedTxId={highlightedTxId}
+            />
           </div>
         </div>
+      )}
 
-        {!isClosed && (
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs text-slate-600 dark:text-slate-300">
-              {missingRecurring.length > 0
-                ? `Hay ${missingRecurring.length} gastos recurrentes pendientes de generar este mes.`
-                : 'Todas las plantillas recurrentes activas de este mes ya están generadas.'}
-            </p>
+      {/* SUB-TAB 2: CUENTA COMÚN */}
+      {advancedSubTab === 'cuenta_comun' && (
+        <div ref={commonAccountSectionRef} className="space-y-4">
+          <CommonAccountRadarCard
+            monthKey={selectedMonthKey}
+            transactions={monthTransactions}
+            allTransactions={allKnownTransactionsForBalance}
+            accountMovements={accountMovements}
+            recurring={recurring}
+            budget={budget}
+            uiMode="avanzado"
+            isClosed={isClosed}
+            closedMonthKeys={closedMonthKeys}
+            effectiveSplitPctA={effectiveSplitPctA}
+            shortNameA={shortNameA}
+            shortNameB={shortNameB}
+            hasPartner={Boolean(memberB)}
+            plannedCategoryIds={plannedCommonCategories}
+            accountBalance={commonAccountBalance}
+            legacyManualBalanceSuggestion={manualCommonBalance}
+            memberLabel={memberLabel}
+            onSavePlannedCategories={handleSavePlannedCommonCategories}
+            onSaveOpeningBalance={handleSaveCommonOpeningBalance}
+            onEditAccountMovement={(movement) =>
+              openContributionModal({ editingMovement: movement })
+            }
+            onDeleteAccountMovement={handleDeleteCommonAccountMovement}
+            onConfirmTransactionCharge={handleConfirmTransactionCharge}
+            onOpenContributionModal={() =>
+              openContributionModal({ initialDestination: COMMON_ACCOUNT_ID })
+            }
+            onOpenBudgetEditor={() => setBudgetModalOpen(true)}
+            onScrollToTemplates={scrollToTemplatesSection}
+            onOpenSimulator={() => setSimulatorOpen(true)}
+            focusLedgerMovementId={focusCommonLedgerId}
+            onClearFocusLedgerMovementId={() => setFocusCommonLedgerId(null)}
+          />
+        </div>
+      )}
+
+      {/* SUB-TAB 3: PLAN Y FIJOS */}
+      {advancedSubTab === 'plan' && (
+        <div className="space-y-5">
+          <MonthlySummaryCard
+            summary={monthlyPlanSummary}
+            uiMode="avanzado"
+            isClosed={isClosed}
+            onOpenBudgetEditor={() => setBudgetModalOpen(true)}
+            onScrollToTemplates={scrollToTemplatesSection}
+          />
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <BudgetProgressCard
+              budgetProgress={budgetProgress}
+              isClosed={isClosed}
+              onOpenBudgetEditor={() => setBudgetModalOpen(true)}
+            />
+
+            <RecurringTemplatesSection
+              sectionRef={plantillasSectionRef}
+              recurring={recurring}
+              memberLabel={memberLabel}
+              onOpenHabitualModal={() => setHabitualModalOpen(true)}
+              onOpenRecModal={openRecModal}
+              onOpenIcsModal={() => setIcsModalOpen(true)}
+              onDeleteRequest={(rec) => setDeleteTarget({ kind: 'rec', item: rec })}
+            />
+          </div>
+
+          <MonthlyCalendarSection
+            monthKey={selectedMonthKey}
+            transactions={monthTransactions}
+            recurring={recurring}
+            uiMode="avanzado"
+            isClosed={isClosed}
+            memberLabel={memberLabel}
+            effectiveSplitPctA={effectiveSplitPctA}
+            onAddExpenseForDay={(prefill) => {
+              setEditingTx(null);
+              setTxPrefill(prefill);
+              setTxModalOpen(true);
+            }}
+            onEditTransaction={(tx) => {
+              setTxPrefill(null);
+              setEditingTx(tx);
+              setTxModalOpen(true);
+            }}
+            onOpenColorModal={() => setColorModalOpen(true)}
+          />
+        </div>
+      )}
+
+      {/* SUB-TAB 4: ANÁLISIS */}
+      {advancedSubTab === 'analisis' && (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={generatingTemplates}
-              onClick={() => void handleGenerateFromTemplates()}
-              className="min-h-[44px] px-4 rounded-xl border border-[#0E5A64] text-[#0E5A64] dark:text-[#5EEAD4] dark:border-[#5EEAD4] text-xs font-semibold flex items-center gap-1.5 hover:bg-[#0E5A64]/5 disabled:opacity-50"
+              onClick={openAnnualBalanceView}
+              className="min-h-[42px] px-3.5 rounded-xl border border-[#0E5A64]/35 bg-[#0E5A64]/8 text-[#0E5A64] dark:text-[#5EEAD4] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#0E5A64]/15"
             >
-              <RefreshCw className={`w-4 h-4 ${generatingTemplates ? 'animate-spin' : ''}`} />
-              <span>
-                {generatingTemplates
-                  ? 'Generando...'
-                  : 'Generar gastos del mes desde plantillas'}
-              </span>
+              <BarChart3 className="w-4 h-4" />
+              <span>Abrir balance anual</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSimulatorOpen(true)}
+              className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <Sparkles className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
+              <span>Simular un mes</span>
             </button>
           </div>
-        )}
-      </section>
 
-      <MonthlySummaryCard
-        summary={monthlyPlanSummary}
-        uiMode="avanzado"
-        isClosed={isClosed}
-        onOpenBudgetEditor={() => setBudgetModalOpen(true)}
-        onScrollToTemplates={scrollToTemplatesSection}
-      />
+          <MonthlyWhatChangedCard
+            uiMode="avanzado"
+            items={monthlyInsights.items}
+            loading={insightsLoading}
+            error={insightsError}
+            onRetry={() => void loadSharedTransactionsForInsights(true)}
+            onAction={handleMonthlyInsightAction}
+          />
 
-      <MonthlyWhatChangedCard
-        uiMode="avanzado"
-        items={monthlyInsights.items}
-        loading={insightsLoading}
-        error={insightsError}
-        onRetry={() => void loadSharedTransactionsForInsights(true)}
-        onAction={handleMonthlyInsightAction}
-      />
+          <AskNidoCard
+            householdId={householdId}
+            viewerUid={currentUserProfile?.uid ?? null}
+            repo={repo}
+            uiMode="avanzado"
+            selectedMonthKey={selectedMonthKey}
+            todayISO={todayISO}
+            viewerIsMemberA={viewerIsMemberA}
+            memberAUid={memberA?.uid || ''}
+            memberBUid={memberB?.uid || ''}
+            shortNameA={shortNameA}
+            shortNameB={shortNameB}
+            hasPartner={Boolean(memberB)}
+            effectiveSplitPctA={effectiveSplitPctA}
+            monthTransactions={monthTransactions}
+            recentTransactions={recentTransactions}
+            cachedSharedTransactions={cachedSharedTxForInsights}
+            closedMonthKeys={closedMonthKeys}
+            recurring={recurring}
+            selectedMonthBudget={budget}
+            plannedCommonCategoryIds={plannedCommonCategories}
+            manualBalance={manualCommonBalance}
+            categoryRegistry={categoryRegistry}
+            expenseSplitRules={household?.expenseSplitRules ?? null}
+            settings={household?.settings ?? null}
+            incomeConfig={household?.incomeConfig ?? null}
+            habitualSavingsPlan={household?.habitualSavingsPlan ?? null}
+            onAction={handleAskNidoAction}
+          />
 
-      <AskNidoCard
-        householdId={householdId}
-        viewerUid={currentUserProfile?.uid ?? null}
-        repo={repo}
-        uiMode="avanzado"
-        selectedMonthKey={selectedMonthKey}
-        todayISO={todayISO}
-        viewerIsMemberA={viewerIsMemberA}
-        memberAUid={memberA?.uid || ''}
-        memberBUid={memberB?.uid || ''}
-        shortNameA={shortNameA}
-        shortNameB={shortNameB}
-        hasPartner={Boolean(memberB)}
-        effectiveSplitPctA={effectiveSplitPctA}
-        monthTransactions={monthTransactions}
-        recentTransactions={recentTransactions}
-        cachedSharedTransactions={cachedSharedTxForInsights}
-        closedMonthKeys={closedMonthKeys}
-        recurring={recurring}
-        selectedMonthBudget={budget}
-        plannedCommonCategoryIds={plannedCommonCategories}
-        manualBalance={manualCommonBalance}
-        categoryRegistry={categoryRegistry}
-        expenseSplitRules={household?.expenseSplitRules ?? null}
-        settings={household?.settings ?? null}
-        incomeConfig={household?.incomeConfig ?? null}
-        habitualSavingsPlan={household?.habitualSavingsPlan ?? null}
-        onAction={handleAskNidoAction}
-      />
-
-      <div ref={commonAccountSectionRef}>
-        <CommonAccountRadarCard
-          monthKey={selectedMonthKey}
-          transactions={monthTransactions}
-          allTransactions={allKnownTransactionsForBalance}
-          accountMovements={accountMovements}
-          recurring={recurring}
-          budget={budget}
-          uiMode="avanzado"
-          isClosed={isClosed}
-          closedMonthKeys={closedMonthKeys}
-          effectiveSplitPctA={effectiveSplitPctA}
-          shortNameA={shortNameA}
-          shortNameB={shortNameB}
-          hasPartner={Boolean(memberB)}
-          plannedCategoryIds={plannedCommonCategories}
-          accountBalance={commonAccountBalance}
-          legacyManualBalanceSuggestion={manualCommonBalance}
-          memberLabel={memberLabel}
-          onSavePlannedCategories={handleSavePlannedCommonCategories}
-          onSaveOpeningBalance={handleSaveCommonOpeningBalance}
-          onEditAccountMovement={(movement) =>
-            openContributionModal({ editingMovement: movement })
-          }
-          onDeleteAccountMovement={handleDeleteCommonAccountMovement}
-          onConfirmTransactionCharge={handleConfirmTransactionCharge}
-          onOpenContributionModal={() =>
-            openContributionModal({ initialDestination: COMMON_ACCOUNT_ID })
-          }
-          onOpenBudgetEditor={() => setBudgetModalOpen(true)}
-          onScrollToTemplates={scrollToTemplatesSection}
-          onOpenSimulator={() => setSimulatorOpen(true)}
-          focusLedgerMovementId={focusCommonLedgerId}
-          onClearFocusLedgerMovementId={() => setFocusCommonLedgerId(null)}
-        />
-      </div>
-
-      <MonthlyCalendarSection
-        monthKey={selectedMonthKey}
-        transactions={monthTransactions}
-        recurring={recurring}
-        uiMode="avanzado"
-        isClosed={isClosed}
-        memberLabel={memberLabel}
-        effectiveSplitPctA={effectiveSplitPctA}
-        onAddExpenseForDay={(prefill) => {
-          setEditingTx(null);
-          setTxPrefill(prefill);
-          setTxModalOpen(true);
-        }}
-        onEditTransaction={(tx) => {
-          setTxPrefill(null);
-          setEditingTx(tx);
-          setTxModalOpen(true);
-        }}
-        onOpenColorModal={() => setColorModalOpen(true)}
-      />
-
-      <div ref={transactionsSectionRef}>
-        <TransactionsTableSection
-          selectedMonthKey={selectedMonthKey}
-          monthTransactionsCount={monthTransactions.length}
-          filteredTransactions={filteredAndSortedTransactions}
-          isClosed={isClosed}
-          txSearch={txSearch}
-          categoryFilter={categoryFilter}
-          payerFilter={payerFilter}
-          selectedTxIds={selectedTxIds}
-          memberA={memberA}
-          memberB={memberB}
-          effectiveSplitPctA={effectiveSplitPctA}
-          memberLabel={memberLabel}
-          onTxSearchChange={setTxSearch}
-          onCategoryFilterChange={setCategoryFilter}
-          onPayerFilterChange={setPayerFilter}
-          onSortClick={handleSortClick}
-          onToggleSelectAll={(checked) => {
-            if (checked) {
-              setSelectedTxIds(new Set(filteredAndSortedTransactions.map((t) => t.id)));
-            } else {
-              setSelectedTxIds(new Set());
-            }
-          }}
-          onToggleSelectOne={(id, checked) => {
-            setSelectedTxIds((prev) => {
-              const next = new Set(prev);
-              if (checked) next.add(id);
-              else next.delete(id);
-              return next;
-            });
-          }}
-          onBulkDeleteRequest={() => setConfirmBulkDeleteTx(true)}
-          onSaveInlineEdit={handleSaveInlineEdit}
-          onOpenEditModal={(tx) => {
-            setTxPrefill(null);
-            setEditingTx(tx);
-            setTxModalOpen(true);
-          }}
-          onDeleteRequest={(tx) => setDeleteTarget({ kind: 'tx', item: tx })}
-          onConfirmTransactionCharge={handleConfirmTransactionCharge}
-          highlightedTxId={highlightedTxId}
-        />
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <BudgetProgressCard
-          budgetProgress={budgetProgress}
-          isClosed={isClosed}
-          onOpenBudgetEditor={() => setBudgetModalOpen(true)}
-        />
-
-        <RecurringTemplatesSection
-          sectionRef={plantillasSectionRef}
-          recurring={recurring}
-          memberLabel={memberLabel}
-          onOpenHabitualModal={() => setHabitualModalOpen(true)}
-          onOpenRecModal={openRecModal}
-          onOpenIcsModal={() => setIcsModalOpen(true)}
-          onDeleteRequest={(rec) => setDeleteTarget({ kind: 'rec', item: rec })}
-        />
-      </div>
-
-      <CategoryComparisonSection
-        selectedMonthKey={selectedMonthKey}
-        categoryComparison={categoryComparison}
-      />
+          <CategoryComparisonSection
+            selectedMonthKey={selectedMonthKey}
+            categoryComparison={categoryComparison}
+          />
+        </div>
+      )}
 
       <QuickExpenseModal
         open={txModalOpen}

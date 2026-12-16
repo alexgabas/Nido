@@ -40,7 +40,7 @@ export const MonthlySummaryCard: React.FC<MonthlySummaryCardProps> = ({
 }) => {
   const [showHowItWorks, setShowHowItWorks] = useState(false);
   const [showSimpleDetail, setShowSimpleDetail] = useState(false);
-  const [showCategoryBreakdown, setShowCategoryBreakdown] = useState(true);
+  const [showCategoryBreakdown, setShowCategoryBreakdown] = useState(false);
 
   const budgetCoverageLabel =
     summary.budgetCoverage === 'none'

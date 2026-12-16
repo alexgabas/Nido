@@ -122,7 +122,7 @@ export const CommonAccountRadarCard: React.FC<CommonAccountRadarCardProps> = ({
   // Paneles colapsables
   const [showSplitInfo, setShowSplitInfo] = useState(false);
   const [showSimpleBreakdown, setShowSimpleBreakdown] = useState(false);
-  const [showAdvancedBreakdown, setShowAdvancedBreakdown] = useState(true);
+  const [showAdvancedBreakdown, setShowAdvancedBreakdown] = useState(false);
   const [showLedger, setShowLedger] = useState(false);
   const [highlightedLedgerId, setHighlightedLedgerId] = useState<string | null>(null);
   const [pendingDeleteMovement, setPendingDeleteMovement] = useState<AccountMovement | null>(null);

@@ -37,10 +37,10 @@ jobs:
       - name: Clonar repositorio
         uses: actions/checkout@v4
 
-      - name: Configurar Node.js 22
+      - name: Configurar Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Configurar Java 21 (requerido por Firestore Emulator)
         uses: actions/setup-java@v4

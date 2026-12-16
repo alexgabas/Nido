@@ -1070,7 +1070,7 @@ export const MudanzaView: React.FC = () => {
               />
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              Recordatorio Catalunya: la fianza legal es 1 mensualidad (máx. 2 de garantía adicional, sin seguro de impago obligatorio). El propietario debe depositarla en el INCASÒL en 2 meses y entregaros copia. Comprobad si Sant Sadurní d’Anoia aplica tope de zona tensionada.
+              Revisa contrato, fianza, entrega de llaves y cambios de titularidad de suministros para no olvidar ningún trámite al entrar a vivir.
             </p>
           </div>
 

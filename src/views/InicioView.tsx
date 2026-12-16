@@ -15,6 +15,7 @@ import {
   Scale,
   Share2,
   ShoppingCart,
+  Sparkles,
   Users,
   Wallet,
   X,
@@ -22,7 +23,7 @@ import {
 import { CategoryTag } from '../components/CategoryTag';
 import { DonutChart, MonthlyBarChart } from '../components/Charts';
 import { MyMonthlyContributionsBlock } from '../components/inicio/MyMonthlyContributionsBlock';
-import { AskNidoEntryCard, AskNidoModal } from '../components/mensual/AskNidoCard';
+import { AskNidoModal } from '../components/mensual/AskNidoCard';
 import { ONBOARDING_SEEN_KEY, OnboardingWalkthrough } from '../components/OnboardingWalkthrough';
 import { useNido } from '../context/NidoContext';
 import type { AskNidoAction } from '../domain/askNido';
@@ -565,19 +566,27 @@ export const InicioView: React.FC = () => {
     setSavingIncomes(true);
     setIncomeError(null);
     try {
+      const prevA = roundCents(Math.max(0, Number(household.settings.incomeA) || 0));
+      const prevB = roundCents(Math.max(0, Number(household.settings.incomeB) || 0));
       const nextIncomeConfig = household.incomeConfig
         ? {
             ...household.incomeConfig,
-            memberA: {
-              ...household.incomeConfig.memberA,
-              mode: 'rapida' as const,
-              quickMonthlyNet: incA,
-            },
-            memberB: {
-              ...household.incomeConfig.memberB,
-              mode: 'rapida' as const,
-              quickMonthlyNet: incB,
-            },
+            memberA:
+              incA !== prevA
+                ? {
+                    ...household.incomeConfig.memberA,
+                    mode: 'rapida' as const,
+                    quickMonthlyNet: incA,
+                  }
+                : household.incomeConfig.memberA,
+            memberB:
+              incB !== prevB
+                ? {
+                    ...household.incomeConfig.memberB,
+                    mode: 'rapida' as const,
+                    quickMonthlyNet: incB,
+                  }
+                : household.incomeConfig.memberB,
             updatedBy: currentUserProfile.uid,
             updatedAt: new Date().toISOString(),
           }
@@ -971,67 +980,133 @@ export const InicioView: React.FC = () => {
       monthlyPlanSummary.registeredTotal > monthlyPlanSummary.configuredBudgetTotal;
 
     return (
-      <div className="space-y-5 max-w-2xl mx-auto">
-        <header className="space-y-1">
-          <p className="text-xs font-semibold uppercase tracking-wide text-[#0E5A64] dark:text-[#5EEAD4]">
-            {household?.name || 'Nuestro hogar'} · {formatMonthLabelES(currentMonthKey)}
-          </p>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">
-            {viewerName ? `Hola, ${viewerName}` : 'Resumen del hogar'}
-          </h1>
+      <div className="space-y-4 max-w-2xl mx-auto">
+        <header className="flex items-start justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-xs font-semibold uppercase tracking-wide text-[#0E5A64] dark:text-[#5EEAD4]">
+              {formatMonthLabelES(currentMonthKey)}
+            </p>
+            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight truncate">
+              {viewerName ? `Hola, ${viewerName}` : 'Resumen del hogar'}
+            </h1>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAskNidoOpen(true)}
+            className="min-h-[42px] px-3 rounded-xl border border-[#0E5A64]/30 bg-white dark:bg-[#132025] text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:bg-[#0E5A64]/5 inline-flex items-center gap-1.5 shrink-0"
+          >
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span>Preguntar</span>
+          </button>
         </header>
 
         {partnerMissingBanner}
         {shoppingCleanupBanner}
         {previousMonthCloseBanner}
 
-        {/* Primary Quick Accesses: Compra & Mensual right at the top (above the fold on 390x844) */}
-        <section aria-label="Accesos rápidos" className="grid grid-cols-2 gap-3">
-          <button
-            type="button"
-            onClick={openShoppingList}
-            className="min-h-[78px] rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 flex items-center gap-3 text-left hover:border-[#0E5A64]/40 active:scale-[0.99] transition-all"
-          >
-            <span className="w-10 h-10 rounded-xl bg-[#15803D]/12 text-[#15803D] dark:text-[#4ADE80] flex items-center justify-center shrink-0">
-              <ShoppingCart className="w-5 h-5" />
-            </span>
-            <div className="min-w-0">
-              <h2 className="font-display text-sm sm:text-base font-bold leading-tight truncate">
-                Compra
-              </h2>
-              <p className="text-xs text-slate-600 dark:text-slate-400 truncate mt-0.5">
-                {pendingShoppingCount > 0
-                  ? `${pendingShoppingCount} pendiente${pendingShoppingCount === 1 ? '' : 's'}`
-                  : 'Lista vacía'}
-              </p>
+        {/* Block 1 (Above the fold): Combined Monthly Spend + Couple Balance Hero */}
+        <section
+          aria-label="Resumen del mes"
+          className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-xs"
+        >
+          <div className="space-y-2.5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Gasto del mes
+                </p>
+                <p className="font-display text-3xl font-bold tabular-nums text-[#0F1F24] dark:text-[#F0F5F6] mt-0.5">
+                  {formatEUR(monthlyPlanSummary.registeredTotal)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedMonthKey !== currentMonthKey) setSelectedMonthKey(currentMonthKey);
+                  setActiveTab('mensual');
+                }}
+                className="min-h-[40px] px-2.5 -mr-1 text-xs font-bold text-[#0E5A64] dark:text-[#5EEAD4] hover:underline inline-flex items-center gap-1 shrink-0"
+              >
+                <span>Ver mes</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
             </div>
-          </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (selectedMonthKey !== currentMonthKey) setSelectedMonthKey(currentMonthKey);
-              setActiveTab('mensual');
-            }}
-            className="min-h-[78px] rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 flex items-center gap-3 text-left hover:border-[#0E5A64]/40 active:scale-[0.99] transition-all"
-          >
-            <span className="w-10 h-10 rounded-xl bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4] flex items-center justify-center shrink-0">
-              <CalendarDays className="w-5 h-5" />
-            </span>
-            <div className="min-w-0">
-              <h2 className="font-display text-sm sm:text-base font-bold leading-tight truncate">
-                Mensual
-              </h2>
-              <p className="text-xs text-slate-600 dark:text-slate-400 truncate mt-0.5">
-                {currentMonthExpenseCount > 0
-                  ? `${currentMonthExpenseCount} gasto${currentMonthExpenseCount === 1 ? '' : 's'}`
-                  : 'Ver mes'}
+            {currentMonthExpenseCount === 0 && monthlyPlanSummary.pendingPlannedTotal === 0 ? (
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Sin gastos todavía. Pulsa el botón + para apuntar el primero.
               </p>
+            ) : (
+              monthlyPlanSummary.estimatedCloseTotal > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                    <span>
+                      Previsto cierre:{' '}
+                      <strong className="text-[#0F1F24] dark:text-[#F0F5F6]">
+                        {formatEUR(monthlyPlanSummary.estimatedCloseTotal)}
+                      </strong>
+                    </span>
+                    {monthlyPlanSummary.pendingPlannedTotal > 0 && (
+                      <span>Pendiente: {formatEUR(monthlyPlanSummary.pendingPlannedTotal)}</span>
+                    )}
+                  </div>
+                  <div className="h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${
+                        spendExceeded ? 'bg-[#B42318]' : 'bg-[#0E5A64] dark:bg-[#2AA1AE]'
+                      }`}
+                      style={{ width: `${spendBarPct}%` }}
+                    />
+                  </div>
+                </div>
+              )
+            )}
+          </div>
+
+          {/* Couple Balance & Common Account Balance strip */}
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                  balance.owesDirection === 'peace'
+                    ? 'bg-[#15803D]/12 text-[#15803D] dark:text-[#4ADE80]'
+                    : 'bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4]'
+                }`}
+              >
+                {balance.owesDirection === 'peace' ? (
+                  <CheckCircle2 className="w-5 h-5" />
+                ) : (
+                  <Scale className="w-5 h-5" />
+                )}
+              </span>
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Cuentas entre vosotros
+                </p>
+                <p
+                  className={`font-display text-base font-bold leading-snug ${
+                    balance.owesDirection === 'peace'
+                      ? 'text-[#15803D] dark:text-[#4ADE80]'
+                      : 'text-[#0F1F24] dark:text-[#F0F5F6]'
+                  }`}
+                >
+                  {secondPersonBalanceText}
+                </p>
+              </div>
             </div>
-          </button>
+
+            {commonAccountBalance.isConfigured && commonAccountBalance.registeredBalance !== null && (
+              <div className="text-right">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">Saldo común</p>
+                <p className="font-mono-num text-sm font-bold text-[#0E5A64] dark:text-[#5EEAD4]">
+                  {formatEUR(commonAccountBalance.registeredBalance)}
+                </p>
+              </div>
+            )}
+          </div>
         </section>
 
-        {/* Bloque integrado: Mis aportaciones del mes + Registrar aportación (Sencillo) */}
+        {/* Block 2: Tu cuota este mes */}
         <MyMonthlyContributionsBlock
           summary={myMonthlyContributions}
           loadingSavingsPlan={loadingCurrentSavingsPlan}
@@ -1040,207 +1115,73 @@ export const InicioView: React.FC = () => {
           onOpenContribution={handleOpenMyContribution}
         />
 
-        {/* Acceso visible en Inicio (Modo Sencillo) a Pregúntale a Nido sin scroll en 390x844 */}
-        <AskNidoEntryCard origin="inicio" compact onOpen={() => setAskNidoOpen(true)} />
-
-        {/* Hero 1: Natural-language monthly spend & planning summary */}
+        {/* Block 3: Savings + Monthly Capacity combined cleanly */}
         <section
-          aria-label="Gasto del mes"
-          className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-3"
+          aria-label="Ahorro y capacidad mensual"
+          className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-3.5 shadow-xs"
         >
-          <p className="font-display text-2xl sm:text-3xl font-bold leading-snug text-[#0F1F24] dark:text-[#F0F5F6]">
-            Este mes lleváis{' '}
-            <span className="tabular-nums text-[#0E5A64] dark:text-[#5EEAD4]">
-              {formatEUR(monthlyPlanSummary.registeredTotal)}
-            </span>{' '}
-            registrados
-          </p>
-          {currentMonthExpenseCount === 0 && monthlyPlanSummary.pendingPlannedTotal === 0 && (
-            <p className="text-sm text-slate-600 dark:text-slate-300">
-              Todavía no habéis apuntado gastos este mes. Pulsa el botón + de abajo para empezar.
-            </p>
-          )}
-          {monthlyPlanSummary.pendingPlannedTotal > 0 && (
-            <p className="text-sm text-slate-700 dark:text-slate-300 tabular-nums">
-              Quedan{' '}
-              <strong className="text-[#0F1F24] dark:text-[#F0F5F6]">
-                {formatEUR(monthlyPlanSummary.pendingPlannedTotal)}
-              </strong>{' '}
-              en cargos previstos este mes.
-            </p>
-          )}
-          {monthlyPlanSummary.estimatedCloseTotal > 0 && (
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-2 text-sm text-slate-600 dark:text-slate-300 tabular-nums">
-                <span>
-                  Estimación de cierre:{' '}
-                  <strong className="text-[#0F1F24] dark:text-[#F0F5F6]">
-                    {formatEUR(monthlyPlanSummary.estimatedCloseTotal)}
-                  </strong>
-                </span>
-                {monthlyPlanSummary.budgetCoverage === 'partial' && (
-                  <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-100 dark:bg-amber-900/40 text-amber-900 dark:text-amber-200">
-                    Presupuesto parcial
-                  </span>
-                )}
-              </div>
-              <div className="h-3 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                <div
-                  className={`h-full rounded-full transition-all duration-500 ${
-                    spendExceeded ? 'bg-[#B42318]' : 'bg-[#0E5A64] dark:bg-[#2AA1AE]'
-                  }`}
-                  style={{ width: `${spendBarPct}%` }}
-                />
-              </div>
-            </div>
-          )}
-          {(commonAccountSummary.totalMonthlyNeed > 0 || commonAccountBalance.isConfigured) && (
-            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-              <div className="space-y-0.5">
-                {commonAccountBalance.isConfigured &&
-                  commonAccountBalance.registeredBalance !== null && (
-                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 tabular-nums">
-                      Saldo registrado en Cuenta común:{' '}
-                      <strong className="text-[#0E5A64] dark:text-[#5EEAD4]">
-                        {formatEUR(commonAccountBalance.registeredBalance)}
-                      </strong>
-                    </p>
-                  )}
-                {commonAccountSummary.totalMonthlyNeed > 0 && (
-                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 tabular-nums">
-                    Para la Cuenta común habéis previsto{' '}
-                    <strong className="text-[#0E5A64] dark:text-[#5EEAD4]">
-                      {formatEUR(commonAccountSummary.totalMonthlyNeed)}
-                    </strong>{' '}
-                    este mes
-                    {commonAccountBalance.monthlyContributedTotal > 0
-                      ? ` · Aportado: ${formatEUR(commonAccountBalance.monthlyContributedTotal)}`
-                      : ''}
-                    .
-                  </p>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  if (selectedMonthKey !== currentMonthKey) setSelectedMonthKey(currentMonthKey);
-                  setActiveTab('mensual');
-                }}
-                className="min-h-[44px] px-2 -mr-2 text-xs font-bold text-[#0E5A64] dark:text-[#5EEAD4] hover:underline inline-flex items-center gap-1"
-              >
-                <span>Ver detalle</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-        </section>
-
-        {/* Hero 2: Natural-language balance between partners */}
-        <section
-          aria-label="Saldo entre vosotros"
-          className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 flex items-center justify-between gap-4"
-        >
-          <div className="space-y-1">
-            <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-              Cuentas entre vosotros
-            </p>
-            <p
-              className={`font-display text-2xl sm:text-3xl font-bold leading-tight ${
-                balance.owesDirection === 'peace'
-                  ? 'text-[#15803D] dark:text-[#4ADE80]'
-                  : 'text-[#0F1F24] dark:text-[#F0F5F6]'
-              }`}
-            >
-              {secondPersonBalanceText}
-            </p>
-          </div>
-          <span
-            className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${
-              balance.owesDirection === 'peace'
-                ? 'bg-[#15803D]/12 text-[#15803D] dark:text-[#4ADE80]'
-                : 'bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4]'
-            }`}
+          <button
+            type="button"
+            onClick={() => setActiveTab('ahorros')}
+            className="w-full text-left space-y-2.5 group"
           >
-            {balance.owesDirection === 'peace' ? (
-              <CheckCircle2 className="w-6 h-6" />
-            ) : (
-              <Scale className="w-6 h-6" />
-            )}
-          </span>
-        </section>
-
-        {/* Hero 3: Total savings bar */}
-        <button
-          type="button"
-          onClick={() => setActiveTab('ahorros')}
-          className="w-full text-left rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-3 hover:border-[#0E5A64]/40 transition-colors"
-        >
-          <div className="flex items-center justify-between gap-3">
-            <div className="space-y-0.5">
-              <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-                {savingsAccountState.isConfigured
-                  ? 'Cuenta de ahorro (saldo registrado)'
-                  : 'Vuestro ahorro total'}
-              </p>
-              <p className="font-display text-2xl sm:text-3xl font-bold tabular-nums text-[#15803D] dark:text-[#4ADE80]">
-                {formatEUR(totalSavings)}
-              </p>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  {savingsAccountState.isConfigured ? 'Cuenta de ahorro' : 'Vuestro ahorro total'}
+                </p>
+                <p className="font-display text-2xl font-bold tabular-nums text-[#15803D] dark:text-[#4ADE80]">
+                  {formatEUR(totalSavings)}
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1 text-xs font-bold text-[#0E5A64] dark:text-[#5EEAD4] group-hover:underline">
+                <span>Ver metas</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </span>
             </div>
-            <span className="w-11 h-11 rounded-2xl bg-[#15803D]/12 text-[#15803D] dark:text-[#4ADE80] flex items-center justify-center shrink-0">
-              <PiggyBank className="w-6 h-6" />
-            </span>
-          </div>
 
-          {activeGoals.length === 0 ? (
-            <p className="text-sm text-slate-600 dark:text-slate-300">
-              Sin metas de ahorro aún · Pulsa para ver tus huchas
-            </p>
-          ) : (
-            totalSavingsTarget > 0 && (
-              <div className="space-y-1.5">
-                <div className="h-3.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+            {activeGoals.length > 0 && totalSavingsTarget > 0 && (
+              <div className="space-y-1">
+                <div className="h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                   <div
                     className="h-full rounded-full bg-[#15803D] dark:bg-[#4ADE80] transition-all duration-500"
                     style={{ width: `${savingsBarPct}%` }}
                   />
                 </div>
-                <p className="text-sm text-slate-600 dark:text-slate-300 tabular-nums">
-                  de {formatEUR(totalSavingsTarget)} en vuestras metas
+                <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  de {formatEUR(totalSavingsTarget)} en {activeGoals.length} metas
                 </p>
               </div>
-            )
-          )}
-        </button>
-
-        {/* Capacidad de ahorro (Modo Sencillo: una sola frase clara) */}
-        <section
-          aria-label="Capacidad de ahorro mensual"
-          className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 flex items-center justify-between gap-3"
-        >
-          <p className="text-base sm:text-lg font-display font-bold leading-snug">
-            {!savingsCapacity.hasIncomeConfigured ? (
-              'Añade vuestros ingresos para ver cuánto os sobra al mes'
-            ) : savingsCapacity.capacity > 0 ? (
-              <>
-                Os sobran unos{' '}
-                <span className="tabular-nums text-[#15803D] dark:text-[#4ADE80]">
-                  {formatEUR(savingsCapacity.capacity)}
-                </span>{' '}
-                al mes
-              </>
-            ) : (
-              <span className="text-[#B42318] dark:text-[#FCA5A5]">Este mes vais justos</span>
             )}
-          </p>
-          <button
-            type="button"
-            onClick={openIncomeModal}
-            aria-label={savingsCapacity.hasIncomeConfigured ? 'Editar ingresos' : 'Añadir ingresos'}
-            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold inline-flex items-center gap-1.5 shrink-0 hover:bg-slate-50 dark:hover:bg-slate-800"
-          >
-            <Pencil className="w-3.5 h-3.5" />
-            <span>{savingsCapacity.hasIncomeConfigured ? 'Editar' : 'Añadir'}</span>
           </button>
+
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+            <p className="text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-300">
+              {!savingsCapacity.hasIncomeConfigured ? (
+                'Añade vuestros ingresos para ver cuánto os sobra al mes'
+              ) : savingsCapacity.capacity > 0 ? (
+                <>
+                  Margen mensual estimado:{' '}
+                  <strong className="font-mono-num text-[#15803D] dark:text-[#4ADE80]">
+                    {formatEUR(savingsCapacity.capacity)}
+                  </strong>
+                </>
+              ) : (
+                <span className="text-[#B42318] dark:text-[#FCA5A5] font-semibold">
+                  Este mes vais justos según ingresos
+                </span>
+              )}
+            </p>
+            <button
+              type="button"
+              onClick={openIncomeModal}
+              aria-label={savingsCapacity.hasIncomeConfigured ? 'Editar ingresos' : 'Añadir ingresos'}
+              className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              <span>{savingsCapacity.hasIncomeConfigured ? 'Ingresos' : 'Añadir'}</span>
+            </button>
+          </div>
         </section>
 
         {/* Avisos en Inicio (Modo Sencillo, sin porcentajes técnicos) */}
@@ -1379,36 +1320,37 @@ export const InicioView: React.FC = () => {
   }
 
   // ─── MODO AVANZADO ──────────────────────────────────────────────────────────
+  const upcomingInAvisosIds = new Set(upcoming3Days.map((c) => c.recurringId));
+  const nonDuplicateUpcomingCharges = upcomingCharges.filter(
+    (c) => !upcomingInAvisosIds.has(c.recurringId)
+  );
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Header row */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight truncate">
             Resumen de {formatMonthLabelES(currentMonthKey)}
           </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 truncate">
             {household?.name} · {memberA?.displayName || 'Tú'}
             {memberB ? ` y ${memberB.displayName}` : ' (esperando pareja)'}
           </p>
         </div>
+        <button
+          type="button"
+          onClick={() => setAskNidoOpen(true)}
+          className="min-h-[42px] px-3.5 rounded-xl border border-[#0E5A64]/30 bg-white dark:bg-[#132025] text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:bg-[#0E5A64]/5 inline-flex items-center gap-1.5 shrink-0"
+        >
+          <Sparkles className="w-3.5 h-3.5 shrink-0" />
+          <span>Preguntar a Nido</span>
+        </button>
       </div>
 
       {partnerMissingBanner}
       {shoppingCleanupBanner}
       {previousMonthCloseBanner}
-
-      {/* Bloque integrado: Mis aportaciones del mes + Registrar aportación (Avanzado) */}
-      <MyMonthlyContributionsBlock
-        summary={myMonthlyContributions}
-        loadingSavingsPlan={loadingCurrentSavingsPlan}
-        savingsPlanLoadError={savingsPlanLoadError}
-        primaryButtonTestId="inicio-avanzado-record-contribution-btn"
-        onOpenContribution={handleOpenMyContribution}
-      />
-
-      {/* Acceso visible en Inicio (Modo Avanzado) a Pregúntale a Nido sin scroll en 390x844 */}
-      <AskNidoEntryCard origin="inicio" compact onOpen={() => setAskNidoOpen(true)} />
 
       {/* 3 Big KPI Cards */}
       <section aria-label="Cifras principales" className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -1441,9 +1383,6 @@ export const InicioView: React.FC = () => {
           commonAccountBalance.registeredBalance !== null ? (
             <p className="text-[11px] text-[#0E5A64] dark:text-[#5EEAD4] font-semibold tabular-nums">
               Saldo Cuenta común: {formatEUR(commonAccountBalance.registeredBalance)}
-              {commonAccountSummary.totalMonthlyNeed > 0
-                ? ` · Previsto: ${formatEUR(commonAccountSummary.totalMonthlyNeed)}`
-                : ''}
             </p>
           ) : (
             commonAccountSummary.totalMonthlyNeed > 0 && (
@@ -1456,7 +1395,10 @@ export const InicioView: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setActiveTab('mensual')}
+          onClick={() => {
+            if (selectedMonthKey !== currentMonthKey) setSelectedMonthKey(currentMonthKey);
+            setActiveTab('mensual');
+          }}
           className="text-left rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-3 hover:border-[#0E5A64]/40 transition-colors"
         >
           <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
@@ -1512,48 +1454,60 @@ export const InicioView: React.FC = () => {
         </button>
       </section>
 
-      {/* Capacidad de ahorro mensual (Compra ya está en la navegación principal sin duplicar tarjetas) */}
-      <section className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="space-y-1 min-w-0">
-          <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-            Capacidad de ahorro mensual
-          </p>
-          <p
-            className={`font-display text-2xl font-bold tabular-nums ${
-              savingsCapacity.capacity >= 0
-                ? 'text-[#15803D] dark:text-[#4ADE80]'
-                : 'text-[#B42318] dark:text-[#FCA5A5]'
-            }`}
-          >
-            {savingsCapacity.hasIncomeConfigured ? formatEUR(savingsCapacity.capacity) : 'Sin ingresos'}
-          </p>
-          <p className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-            Ingresos {formatEUR(savingsCapacity.totalIncome)} − gasto habitual{' '}
-            {formatEUR(savingsCapacity.habitualSpend)} (fijos{' '}
-            {formatEUR(savingsCapacity.fixedMonthly)} + variables{' '}
-            {formatEUR(savingsCapacity.variableMonthly)})
-          </p>
+      {/* Bloque integrado: Tu cuota este mes + Capacidad en grid en escritorio */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+        <div className="lg:col-span-7">
+          <MyMonthlyContributionsBlock
+            summary={myMonthlyContributions}
+            loadingSavingsPlan={loadingCurrentSavingsPlan}
+            savingsPlanLoadError={savingsPlanLoadError}
+            primaryButtonTestId="inicio-avanzado-record-contribution-btn"
+            onOpenContribution={handleOpenMyContribution}
+          />
         </div>
-        <button
-          type="button"
-          onClick={openIncomeModal}
-          className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 hover:bg-slate-50 dark:hover:bg-slate-800 self-start sm:self-auto"
-        >
-          <Pencil className="w-3.5 h-3.5" />
-          <span>{savingsCapacity.hasIncomeConfigured ? 'Editar ingresos' : 'Añadir ingresos'}</span>
-        </button>
-      </section>
+
+        <section className="lg:col-span-5 rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-4 sm:p-5 flex flex-col justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                Capacidad de ahorro mensual
+              </p>
+              <button
+                type="button"
+                onClick={openIncomeModal}
+                className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
+              >
+                <Pencil className="w-3 h-3" />
+                <span>{savingsCapacity.hasIncomeConfigured ? 'Ingresos' : 'Añadir'}</span>
+              </button>
+            </div>
+            <p
+              className={`font-display text-2xl font-bold tabular-nums ${
+                savingsCapacity.capacity >= 0
+                  ? 'text-[#15803D] dark:text-[#4ADE80]'
+                  : 'text-[#B42318] dark:text-[#FCA5A5]'
+              }`}
+            >
+              {savingsCapacity.hasIncomeConfigured ? formatEUR(savingsCapacity.capacity) : 'Sin ingresos'}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              Ingresos {formatEUR(savingsCapacity.totalIncome)} − habitual{' '}
+              {formatEUR(savingsCapacity.habitualSpend)}
+            </p>
+          </div>
+        </section>
+      </div>
 
       {/* Avisos en Inicio (Modo Avanzado) */}
       {hasAlerts && (
         <section
           aria-label="Avisos del mes"
-          className="rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 p-5 space-y-3"
+          className="rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 p-4 sm:p-5 space-y-3"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
-              <Bell className="w-5 h-5 shrink-0" />
-              <h2 className="font-display text-base font-bold">Avisos</h2>
+              <Bell className="w-4 h-4 shrink-0" />
+              <h2 className="font-display text-sm sm:text-base font-bold">Avisos</h2>
             </div>
             <button
               type="button"
@@ -1561,14 +1515,14 @@ export const InicioView: React.FC = () => {
                 if (selectedMonthKey !== currentMonthKey) setSelectedMonthKey(currentMonthKey);
                 setActiveTab('mensual');
               }}
-              className="min-h-[44px] px-2 -mr-2 text-xs font-semibold text-amber-900 dark:text-amber-200 hover:underline inline-flex items-center gap-1"
+              className="min-h-[38px] px-2 -mr-2 text-xs font-semibold text-amber-900 dark:text-amber-200 hover:underline inline-flex items-center gap-1"
             >
               <span>Ir a Mensual</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
             {budgetAlerts.map((alert) => (
               <div
                 key={alert.category}
@@ -1602,7 +1556,7 @@ export const InicioView: React.FC = () => {
                 <div className="min-w-0">
                   <p className="text-xs font-bold truncate">{charge.concept}</p>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {formatDaysUntilLabel(charge.daysUntil)} ({formatDateES(charge.dueDate)}) · Pendiente de generar
+                    {formatDaysUntilLabel(charge.daysUntil)} ({formatDateES(charge.dueDate)})
                   </p>
                 </div>
                 <span className="font-mono-num text-xs font-bold shrink-0">
@@ -1640,13 +1594,13 @@ export const InicioView: React.FC = () => {
           >
             <p className="text-xs text-slate-600 dark:text-slate-300">
               {lastBackup
-                ? `Tu última copia JSON en este dispositivo fue el ${formatDateES(lastBackup)} (hace más de 30 días).`
-                : 'Lleváis más de 30 días sin guardar una copia de seguridad JSON en este dispositivo.'}
+                ? `Última copia JSON en este dispositivo: ${formatDateES(lastBackup)} (hace más de 30 días).`
+                : 'Lleváis más de 30 días sin guardar una copia de seguridad JSON.'}
             </p>
             <button
               type="button"
               onClick={() => setActiveTab('ajustes')}
-              className="min-h-[44px] px-3.5 rounded-xl border border-[#0E5A64] text-[#0E5A64] dark:text-[#5EEAD4] dark:border-[#5EEAD4] text-xs font-semibold hover:bg-[#0E5A64]/5 shrink-0"
+              className="min-h-[40px] px-3.5 rounded-xl border border-[#0E5A64] text-[#0E5A64] dark:text-[#5EEAD4] dark:border-[#5EEAD4] text-xs font-semibold hover:bg-[#0E5A64]/5 shrink-0"
             >
               Exportar en Ajustes
             </button>
@@ -1654,35 +1608,34 @@ export const InicioView: React.FC = () => {
         );
       })()}
 
-      {/* Upcoming Charges */}
-      <section className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <CalendarClock className="w-5 h-5 text-[#0E5A64] dark:text-[#5EEAD4]" />
-            <h2 className="font-display text-base font-bold">Próximos 3 cargos previstos</h2>
+      {/* Upcoming Charges (excluding items already surfaced in Avisos) */}
+      {nonDuplicateUpcomingCharges.length > 0 && (
+        <section className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <CalendarClock className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
+              <h2 className="font-display text-sm sm:text-base font-bold">Próximos cargos previstos</h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedMonthKey !== currentMonthKey) setSelectedMonthKey(currentMonthKey);
+                setActiveTab('mensual');
+              }}
+              className="min-h-[38px] px-2 -mr-2 text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:underline inline-flex items-center"
+            >
+              Ver en Mensual
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => setActiveTab('mensual')}
-            className="min-h-[44px] px-2 -mr-2 text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:underline inline-flex items-center"
-          >
-            Ver calendario
-          </button>
-        </div>
 
-        {upcomingCharges.length === 0 ? (
-          <p className="text-sm text-slate-500 dark:text-slate-400 py-2">
-            No hay plantillas recurrentes activas. Añade alquiler o suministros en la pestaña Mensual.
-          </p>
-        ) : (
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {upcomingCharges.map((charge) => {
+            {nonDuplicateUpcomingCharges.map((charge) => {
               const daysUntil = localDaysBetween(todayISO, charge.dueDate);
               const isSoon = Number.isFinite(daysUntil) && daysUntil >= 0 && daysUntil <= 3;
               return (
                 <div
                   key={charge.recurringId}
-                  className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-4"
+                  className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-4"
                 >
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -1705,8 +1658,8 @@ export const InicioView: React.FC = () => {
               );
             })}
           </div>
-        )}
-      </section>
+        </section>
+      )}
 
       {/* Advanced Analytics & History */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

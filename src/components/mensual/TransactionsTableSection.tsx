@@ -198,8 +198,125 @@ export const TransactionsTableSection: React.FC<TransactionsTableSectionProps> =
           </p>
         </div>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs sm:text-sm border-collapse">
+        <>
+          {/* Mobile card list (zero horizontal scroll) */}
+          <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+            {filteredTransactions.map((tx) => {
+              const isSelected = selectedTxIds.has(tx.id);
+              const isHighlighted = highlightedTxId === tx.id;
+              return (
+                <div
+                  key={tx.id}
+                  data-testid={`tx-card-${tx.id}`}
+                  className={`py-3 space-y-2 rounded-xl px-1.5 -mx-1.5 ${
+                    isHighlighted
+                      ? 'bg-[#0E5A64]/15 dark:bg-[#2AA1AE]/25 ring-1 ring-inset ring-[#0E5A64]/45'
+                      : isSelected
+                        ? 'bg-[#0E5A64]/5 dark:bg-[#0E5A64]/15'
+                        : ''
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      {!isClosed && (
+                        <input
+                          type="checkbox"
+                          aria-label={`Seleccionar ${tx.concept}`}
+                          checked={isSelected}
+                          onChange={(e) => onToggleSelectOne(tx.id, e.target.checked)}
+                          className="w-4 h-4 accent-[#0E5A64] mt-1 shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-sm font-semibold text-[#0F1F24] dark:text-[#F0F5F6] truncate">
+                            {tx.concept}
+                          </span>
+                          {tx.isPrivate && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-semibold">
+                              Privado
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                          <CategoryTag category={tx.category} size="xs" />
+                          <span>{formatDateES(tx.date)}</span>
+                          <span>·</span>
+                          <span>{memberLabel(tx.paidBy)}</span>
+                          {!tx.isPrivate && !tx.isSettlement && (
+                            <>
+                              <span>·</span>
+                              <span className="tabular-nums">
+                                {tx.splitPctA}/{Math.round((100 - tx.splitPctA) * 10) / 10}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        {tx.notes && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
+                            {tx.notes}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <span className="font-mono-num text-sm font-bold text-[#0F1F24] dark:text-[#F0F5F6] whitespace-nowrap shrink-0">
+                      {formatEUR(tx.amount)}
+                    </span>
+                  </div>
+
+                  {!isClosed && (
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      {isTransactionPendingChargeConfirmation(tx) &&
+                        onConfirmTransactionCharge && (
+                          <button
+                            type="button"
+                            disabled={confirmingTxId === tx.id}
+                            onClick={async () => {
+                              if (confirmingTxId === tx.id) return;
+                              setConfirmingTxId(tx.id);
+                              try {
+                                await onConfirmTransactionCharge(tx);
+                              } finally {
+                                setConfirmingTxId(null);
+                              }
+                            }}
+                            className="min-h-[38px] px-3 rounded-lg bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>
+                              {confirmingTxId === tx.id ? 'Confirmando...' : 'Confirmar cargo'}
+                            </span>
+                          </button>
+                        )}
+                      {!tx.isSettlement && (
+                        <button
+                          type="button"
+                          aria-label={`Editar ${tx.concept}`}
+                          onClick={() => onOpenEditModal(tx)}
+                          className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>Editar</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={`Eliminar ${tx.concept}`}
+                        onClick={() => onDeleteRequest(tx)}
+                        className="min-h-[38px] min-w-[38px] rounded-lg border border-slate-200 dark:border-slate-700 inline-flex items-center justify-center text-slate-600 dark:text-slate-400 hover:text-[#B42318] dark:hover:text-[#FCA5A5]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop table */}
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full text-left text-xs sm:text-sm border-collapse">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
                 {!isClosed && (
@@ -462,29 +579,18 @@ export const TransactionsTableSection: React.FC<TransactionsTableSectionProps> =
                                 </button>
                               )}
                             {!tx.isSettlement && (
-                              <>
-                                <button
-                                  type="button"
-                                  aria-label={`Editar ${tx.concept}`}
-                                  title="Editar gasto"
-                                  onClick={() => {
-                                    setInlineEditId(null);
-                                    onOpenEditModal(tx);
-                                  }}
-                                  className="min-h-[44px] min-w-[44px] rounded-lg inline-flex items-center justify-center text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                                >
-                                  <Pencil className="w-4 h-4" />
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label={`Edición rápida en línea de ${tx.concept}`}
-                                  title="Edición rápida en línea"
-                                  onClick={() => startInlineEdit(tx)}
-                                  className="min-h-[44px] px-2.5 rounded-lg inline-flex items-center justify-center text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                                >
-                                  Rápido
-                                </button>
-                              </>
+                              <button
+                                type="button"
+                                aria-label={`Editar ${tx.concept}`}
+                                title="Editar gasto"
+                                onClick={() => {
+                                  setInlineEditId(null);
+                                  onOpenEditModal(tx);
+                                }}
+                                className="min-h-[44px] min-w-[44px] rounded-lg inline-flex items-center justify-center text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
                             )}
                             <button
                               type="button"
@@ -504,6 +610,7 @@ export const TransactionsTableSection: React.FC<TransactionsTableSectionProps> =
             </tbody>
           </table>
         </div>
+        </>
       )}
     </section>
   );

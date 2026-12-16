@@ -1,5 +1,19 @@
 import React, { useState } from 'react';
-import { Bell, CalendarPlus, HelpCircle, Lock, Scale, Share2, Smartphone, UserCheck, WifiOff } from 'lucide-react';
+import {
+  ArrowRight,
+  Bell,
+  CalendarPlus,
+  HelpCircle,
+  Landmark,
+  Lock,
+  PiggyBank,
+  Scale,
+  Share2,
+  SlidersHorizontal,
+  Smartphone,
+  UserCheck,
+  WifiOff,
+} from 'lucide-react';
 import { OnboardingWalkthrough } from '../components/OnboardingWalkthrough';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { useNido } from '../context/NidoContext';
@@ -15,9 +29,127 @@ export const AyudaView: React.FC = () => {
           Ayuda e instalación
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-300">
-          Cómo instalar Nido en tu móvil para usarla sin conexión y cómo funcionan los tipos de gasto.
+          Cómo funciona Nido en el día a día, los tipos de gasto y cómo instalarla en tu móvil.
         </p>
       </header>
+
+      {/* Cómo se organiza Nido */}
+      <section className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
+        <div className="space-y-0.5">
+          <h2 className="font-display text-lg font-bold">Cómo funciona Nido en 3 ideas</h2>
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            Lo esencial para entender vuestras cuentas sin complicaciones.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="rounded-2xl bg-[#F6F8F8] dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-1.5">
+            <div className="flex items-center gap-2 text-[#0E5A64] dark:text-[#5EEAD4]">
+              <Landmark className="w-4 h-4 shrink-0" />
+              <h3 className="text-sm font-bold text-[#0F1F24] dark:text-[#F0F5F6]">Cuenta común</h3>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Registra vuestros gastos y recibos del mes. Si la usáis con saldo de partida, Nido calcula cuánto deberíais aportar cada mes y el saldo actual.
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-[#F6F8F8] dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-1.5">
+            <div className="flex items-center gap-2 text-[#0E5A64] dark:text-[#5EEAD4]">
+              <PiggyBank className="w-4 h-4 shrink-0" />
+              <h3 className="text-sm font-bold text-[#0F1F24] dark:text-[#F0F5F6]">Ahorro y metas</h3>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Una sola cuenta de ahorro compartida cuyo saldo se distribuye visualmente entre vuestras metas (emergencia, viajes...) según prioridad.
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-[#F6F8F8] dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-1.5">
+            <div className="flex items-center gap-2 text-[#0E5A64] dark:text-[#5EEAD4]">
+              <SlidersHorizontal className="w-4 h-4 shrink-0" />
+              <h3 className="text-sm font-bold text-[#0F1F24] dark:text-[#F0F5F6]">Sencillo y Avanzado</h3>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Cada miembro elige su vista desde su avatar sin cambiar la de su pareja: Sencillo para el día a día y Avanzado para presupuestos, reglas y CSV.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => setActiveTab('mensual')}
+            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+          >
+            <span>Ir a Mensual</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('ahorros')}
+            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+          >
+            <span>Ir a Ahorros</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+          {uiMode === 'avanzado' && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('ajustes')}
+              className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+            >
+              <span>Abrir Ajustes</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </section>
+
+      {/* Explicación breve de Según reparto / Lo pago y asumo yo / Privado */}
+      <section className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
+        <div className="flex items-center gap-2.5">
+          <span className="w-10 h-10 rounded-xl bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4] flex items-center justify-center shrink-0">
+            <HelpCircle className="w-5 h-5" />
+          </span>
+          <div>
+            <h2 className="font-display text-lg font-bold">Tipos de gasto en Nido</h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Elige cómo afecta cada apunte a vuestras cuentas y a la privacidad.
+            </p>
+          </div>
+        </div>
+
+        <div className="space-y-3">
+          <div className="rounded-2xl bg-[#F6F8F8] dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex items-start gap-3">
+            <Scale className="w-5 h-5 text-[#0E5A64] dark:text-[#5EEAD4] shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold">Según reparto</h3>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+                Lo ven los dos, suma al gasto mensual del hogar y se divide según el porcentaje acordado (por defecto, al 50/50, proporcional a vuestros ingresos o personalizado).
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-[#F6F8F8] dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex items-start gap-3">
+            <UserCheck className="w-5 h-5 text-[#0E5A64] dark:text-[#5EEAD4] shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold">Lo pago y asumo yo (cuenta en el hogar)</h3>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+                Lo ve tu pareja y suma al presupuesto total del hogar, pero el 100 % te corresponde a ti: no genera compensación para tu pareja. Disponible en «Más opciones» al añadir un gasto.
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-[#F6F8F8] dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex items-start gap-3">
+            <Lock className="w-5 h-5 text-[#0E5A64] dark:text-[#5EEAD4] shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold">Privado (no lo ve mi pareja)</h3>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+                Solo es visible para tu cuenta. Queda excluido del reparto, del saldo entre vosotros, de los totales del hogar y de las exportaciones de tu pareja.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
 
       {/* Instalar en el móvil (Android Chrome e iOS Safari) */}
       <section className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
@@ -62,55 +194,8 @@ export const AyudaView: React.FC = () => {
         <div className="rounded-2xl bg-[#0E5A64]/8 dark:bg-[#2AA1AE]/12 px-4 py-3 flex items-start gap-2.5 text-xs text-[#0F1F24] dark:text-[#F0F5F6]">
           <WifiOff className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4] shrink-0 mt-0.5" />
           <span>
-            Aunque pierdas la conexión en el metro o en el supermercado, podrás apuntar gastos o marcar la lista de la compra; se sincronizarán en cuanto vuelva la red.
+            Aunque pierdas la conexión en el metro o en el supermercado, podrás apuntar gastos o marcar productos en la lista de la compra; se sincronizarán al recuperar cobertura. Para cerrar la compra y convertirla en gasto necesitarás conexión.
           </span>
-        </div>
-      </section>
-
-      {/* Explicación breve de Según reparto / Lo pago y asumo yo / Privado */}
-      <section className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
-        <div className="flex items-center gap-2.5">
-          <span className="w-10 h-10 rounded-xl bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4] flex items-center justify-center shrink-0">
-            <HelpCircle className="w-5 h-5" />
-          </span>
-          <div>
-            <h2 className="font-display text-lg font-bold">Tipos de gasto en Nido</h2>
-            <p className="text-xs text-slate-600 dark:text-slate-300">
-              Elige cómo afecta cada apunte a vuestras cuentas y a la privacidad.
-            </p>
-          </div>
-        </div>
-
-        <div className="space-y-3">
-          <div className="rounded-2xl bg-[#F6F8F8] dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex items-start gap-3">
-            <Scale className="w-5 h-5 text-[#0E5A64] dark:text-[#5EEAD4] shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <h3 className="text-sm font-bold">Según reparto</h3>
-              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-                Lo ven los dos, suma al gasto mensual del hogar y se divide según el porcentaje acordado (por defecto, al 50/50, proporcional a vuestros ingresos o personalizado).
-              </p>
-            </div>
-          </div>
-
-          <div className="rounded-2xl bg-[#F6F8F8] dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex items-start gap-3">
-            <UserCheck className="w-5 h-5 text-[#0E5A64] dark:text-[#5EEAD4] shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <h3 className="text-sm font-bold">Lo pago y asumo yo (cuenta en el hogar)</h3>
-              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-                Lo ve tu pareja y suma al presupuesto total del hogar, pero el 100 % te corresponde a ti: no genera deuda para tu pareja. (Visible en Modo Avanzado).
-              </p>
-            </div>
-          </div>
-
-          <div className="rounded-2xl bg-[#F6F8F8] dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex items-start gap-3">
-            <Lock className="w-5 h-5 text-[#0E5A64] dark:text-[#5EEAD4] shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <h3 className="text-sm font-bold">Privado (no lo ve mi pareja)</h3>
-              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-                Solo es visible para tu cuenta. Queda excluido del reparto, del saldo entre vosotros, de los totales del hogar y de las exportaciones de tu pareja.
-              </p>
-            </div>
-          </div>
         </div>
       </section>
 
@@ -134,25 +219,44 @@ export const AyudaView: React.FC = () => {
               Por qué no hay notificaciones automáticas con la app cerrada
             </p>
             <p className="text-amber-900 dark:text-amber-200">
-              Enviar avisos push en segundo plano cuando el navegador está cerrado exige un servidor programado y facturación externa. Para garantizar cero costes adicionales, Nido no utiliza servidores de envío en segundo plano.
+              Enviar avisos push en segundo plano cuando la app está cerrada exige un servidor programado y facturación externa. Para garantizar cero costes adicionales, Nido no utiliza servidores de envío en segundo plano.
             </p>
           </div>
 
           <div className="rounded-2xl bg-[#F6F8F8] dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex items-start gap-3">
             <CalendarPlus className="w-5 h-5 text-[#0E5A64] dark:text-[#5EEAD4] shrink-0 mt-0.5" />
-            <div className="space-y-1">
+            <div className="space-y-2 flex-1">
               <h3 className="text-sm font-bold text-[#0F1F24] dark:text-[#F0F5F6]">
                 Alternativa gratuita recomendada: Exportar al calendario (.ics)
               </h3>
               <p>
-                En <strong>Mensual → Plantillas periódicas → Exportar (.ics)</strong> puedes descargar tus próximos cobros e importarlos en Google Calendar, Apple Calendar o Outlook para recibir notificaciones del sistema aunque Nido esté cerrada.
+                En <strong>Mensual → Plan y fijos → Exportar (.ics)</strong> puedes descargar tus próximos cobros e importarlos en Google Calendar, Apple Calendar o Outlook para recibir notificaciones del sistema aunque Nido esté cerrada.
               </p>
+              <button
+                type="button"
+                onClick={() => setActiveTab('mensual')}
+                className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#132025] text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <span>Abrir Mensual</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
 
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Además, en Modo Avanzado → <strong>Ajustes</strong> puedes activar recordatorios locales optativos en este dispositivo para ver un aviso cuando abras Nido si falta algún cobro próximo por apuntar.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <span>
+              Además, en Modo Avanzado → <strong>Ajustes → Datos y app</strong> puedes activar recordatorios locales al abrir Nido si falta algún cobro próximo.
+            </span>
+            {uiMode === 'avanzado' && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('ajustes')}
+                className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
+              >
+                Ir a Ajustes
+              </button>
+            )}
+          </div>
         </div>
       </section>
 
