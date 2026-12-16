@@ -1283,30 +1283,6 @@ export const InicioView: React.FC = () => {
           );
         })()}
 
-        {/* Temporary stage card: Mudanza (hidden automatically once marked completed; history stays in Avatar -> Hogar) */}
-        {!mudanzaCompleted && (
-          <section aria-label="Etapa de mudanza" className="pt-1">
-            <button
-              type="button"
-              onClick={() => setActiveTab('mudanza')}
-              className="w-full min-h-[84px] rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 flex items-center justify-between gap-4 text-left hover:border-[#0E5A64]/40 active:scale-[0.99] transition-all"
-            >
-              <div className="flex items-center gap-4 min-w-0">
-                <span className="w-12 h-12 rounded-2xl bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4] flex items-center justify-center shrink-0">
-                  <Package className="w-6 h-6" />
-                </span>
-                <div className="min-w-0">
-                  <h2 className="font-display text-lg font-bold">Mudanza</h2>
-                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-                    {pendingFurnitureCount} muebles por comprar · {pendingChecklistCount} tareas
-                  </p>
-                </div>
-              </div>
-              <ArrowRight className="w-5 h-5 text-slate-500 dark:text-slate-400 shrink-0" />
-            </button>
-          </section>
-        )}
-
         {incomeModal}
         {askNidoModal}
         <OnboardingWalkthrough
@@ -1680,57 +1656,7 @@ export const InicioView: React.FC = () => {
           />
         </section>
 
-        {!mudanzaCompleted && (
-          <section className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <PackageCheck className="w-5 h-5 text-[#0E5A64] dark:text-[#5EEAD4]" />
-                <h2 className="font-display text-base font-bold">Progreso de mudanza</h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveTab('mudanza')}
-                className="min-h-[44px] px-2 -mr-2 text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:underline inline-flex items-center"
-              >
-                Abrir mudanza
-              </button>
-            </div>
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-slate-600 dark:text-slate-300">
-                  Mobiliario completado ({furnitureSummary.boughtCount} de {furnitureSummary.totalCount})
-                </span>
-                <span className="font-bold tabular-nums">{furnitureSummary.boughtPct}%</span>
-              </div>
-              <div className="h-3 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                <div
-                  className="h-full bg-[#0E5A64] dark:bg-[#2AA1AE] rounded-full transition-all duration-500"
-                  style={{ width: `${furnitureSummary.boughtPct}%` }}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3 pt-2 text-xs">
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-3">
-                  <p className="text-slate-500 dark:text-slate-400">Pendiente mobiliario</p>
-                  <p className="text-base font-bold tabular-nums mt-0.5">
-                    {formatEUR(furnitureSummary.totalPending)}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-900 p-3">
-                  <p className="text-slate-500 dark:text-slate-400">En carrito IKEA</p>
-                  <p className="text-base font-bold tabular-nums mt-0.5">
-                    {formatEUR(furnitureSummary.totalCart)}
-                  </p>
-                </div>
-              </div>
-            </div>
-          </section>
-        )}
-
-        <section
-          className={`rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-4 ${
-            mudanzaCompleted ? 'lg:col-span-2' : ''
-          }`}
-        >
+        <section className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-4 lg:col-span-2">
           <div className="flex items-center gap-2">
             <History className="w-5 h-5 text-[#0E5A64] dark:text-[#5EEAD4]" />
             <h2 className="font-display text-base font-bold">Últimos 10 cambios</h2>

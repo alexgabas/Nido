@@ -29,6 +29,8 @@ import {
   resolveSplitPctForChoice,
   roundCents,
 } from './finance';
+import { DEFAULT_CSV_KEYWORDS } from './presets';
+import { buildBankSyncPlan } from './revolutCsvSync';
 import {
   buildParsedBankRows,
   detectCsvDelimiter,
@@ -13881,6 +13883,256 @@ test('105. csvBalanceReview — Estrictamente de lectura: no escribe gastos, mov
   unsubH();
   unsubAm();
 });
+
+test('106. revolutCsvSync — Revolut ES con mojibake, solapamiento día 10 -> día 20 sin duplicados, aportaciones, recibos y traspasos Actual <-> Depósito', () => {
+  const memberA: HouseholdMember = {
+    uid: 'uid_carlos',
+    displayName: 'Carlos Pérez',
+    photoURL: '',
+    role: 'member_a',
+    uiMode: 'avanzado',
+    joinedAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const memberB: HouseholdMember = {
+    uid: 'uid_laura',
+    displayName: 'Laura Gómez',
+    photoURL: '',
+    role: 'member_b',
+    uiMode: 'sencillo',
+    joinedAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+
+  // CSV día 10 (con mojibake UTF-8, PENDIENTE, REVERTIDO, Recarga con tarjeta *4321 y traspaso interno)
+  const csvDay10 = [
+    'Tipo,Producto,Fecha de inicio,Fecha de finalizaciÃ³n,DescripciÃ³n,Importe,ComisiÃ³n,Divisa,State,Saldo',
+    'Recargas,Actual,2026-12-01 7:11:24,2026-12-01 7:11:24,Pago de CARLOS PÃ‰REZ,300,0,EUR,COMPLETADO,1300.00',
+    'Transferir,Actual,2026-12-02 10:00:00,2026-12-02 10:00:01,Transferencia de LAURA GÃ“MEZ,250,0,EUR,COMPLETADO,1550.00',
+    'Pago con tarjeta,Actual,2026-11-30 20:01:50,2026-12-01 9:17:48,Mercadona,-104.78,0,EUR,COMPLETADO,1445.22',
+    'Transferir,Actual,2026-12-03 8:52:42,2026-12-03 8:55:58,Alquiler Piso,-785,0,EUR,COMPLETADO,660.22',
+    'Recargas,Actual,2026-12-07 19:05:45,2026-12-07 19:05:48,Una recarga de Google Pay con *4321,200,0,EUR,COMPLETADO,860.22',
+    'Transferir,Actual,2026-12-08 11:00:00,2026-12-08 11:00:01,A DepÃ³sito Ahorro,-150,0,EUR,COMPLETADO,710.22',
+    'Transferir,DepÃ³sito,2026-12-08 11:00:00,2026-12-08 11:00:01,Desde Actual,150,0,EUR,COMPLETADO,1150.00',
+    'Pago con tarjeta,Actual,2026-12-09 18:00:00,,CafeterÃ­a Pendiente,-4.5,0,EUR,PENDIENTE,705.72',
+    'Pago con tarjeta,Actual,2026-12-09 19:00:00,2026-12-09 19:05:00,Compra Anulada,-19.99,0,EUR,REVERTIDO,710.22',
+  ].join('\n');
+
+  const scheduledRent: Transaction = {
+    id: 'tx_rent_sched',
+    date: '2026-12-01',
+    monthKey: '2026-12',
+    concept: 'Alquiler piso',
+    amount: 785,
+    category: 'vivienda',
+    paidBy: 'cuenta_comun',
+    splitPctA: 50,
+    isSettlement: false,
+    settlementTo: '',
+    isPrivate: false,
+    chargeConfirmed: false,
+    recurringId: 'rec_rent',
+    notes: '',
+    createdBy: 'uid_carlos',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  };
+
+  const plan10 = buildBankSyncPlan({
+    rawText: csvDay10,
+    existingTransactions: [scheduledRent],
+    existingAccountMovements: [],
+    keywordsMap: DEFAULT_CSV_KEYWORDS,
+    memberA,
+    memberB,
+    cardOwnerMemory: { '*4321': 'uid_carlos' },
+  });
+
+  assert.equal(plan10.isRevolutFormat, true);
+  assert.equal(plan10.counts.newExpenses, 1); // Mercadona (fecha finalización 2026-12-01!)
+  assert.equal(plan10.counts.confirmScheduled, 1); // Alquiler -785 -> confirmar recibo programado
+  assert.equal(plan10.counts.newContributions, 3); // Carlos 300, Laura 250, Google Pay *4321 -> Carlos 200
+  assert.equal(plan10.counts.transfers, 1); // Traspaso 150 Actual -> Depósito
+  assert.equal(plan10.counts.pendingBank, 1); // Cafetería Pendiente omitida
+  assert.equal(plan10.counts.revertedBank, 1); // Compra Anulada omitida
+  assert.equal(plan10.latestBalances.cuenta_comun?.balance, 710.22);
+  assert.equal(plan10.latestBalances.ahorro?.balance, 1150);
+
+  const mercadonaRow = plan10.rows.find((r) => r.concept === 'Mercadona')!;
+  assert.equal(mercadonaRow.dateISO, '2026-12-01');
+  assert.equal(mercadonaRow.startedDateISO, '2026-11-30');
+  assert.equal(mercadonaRow.suggestedCategory, 'supermercado');
+
+  const carlosRow = plan10.rows.find((r) => r.concept.includes('CARLOS'))!;
+  assert.equal(carlosRow.detectedContributor.uid, 'uid_carlos');
+  const lauraRow = plan10.rows.find((r) => r.concept.includes('LAURA'))!;
+  assert.equal(lauraRow.detectedContributor.uid, 'uid_laura');
+  const gpayRow = plan10.rows.find((r) => r.concept.includes('*4321'))!;
+  assert.equal(gpayRow.detectedContributor.uid, 'uid_carlos');
+  assert.equal(gpayRow.detectedContributor.matchedBy, 'card_memory');
+
+  // Ahora simulamos el día 20: ya importamos lo del día 10 y subimos un CSV solapado (1..20 dic) con 2 gastos nuevos
+  const importedTxs: Transaction[] = [
+    { ...scheduledRent, date: '2026-12-03', chargeConfirmed: true },
+    {
+      id: 'tx_merc_1',
+      date: '2026-12-01',
+      monthKey: '2026-12',
+      concept: 'Mercadona',
+      amount: 104.78,
+      category: 'supermercado',
+      paidBy: 'cuenta_comun',
+      splitPctA: 50,
+      isSettlement: false,
+      settlementTo: '',
+      recurringId: null,
+      isPrivate: false,
+      chargeConfirmed: true,
+      notes: '',
+      createdBy: 'uid_carlos',
+      createdAt: '2026-12-10T00:00:00.000Z',
+      updatedAt: '2026-12-10T00:00:00.000Z',
+    },
+  ];
+  const importedMovs: AccountMovement[] = [
+    {
+      id: 'amv_1',
+      account: 'cuenta_comun',
+      kind: 'aportacion',
+      amount: 300,
+      date: '2026-12-01',
+      monthKey: '2026-12',
+      contributorUid: 'uid_carlos',
+      recordedByUid: 'uid_carlos',
+      note: 'Pago de CARLOS PÉREZ',
+      createdAt: '2026-12-10T00:00:00.000Z',
+    },
+    {
+      id: 'amv_2',
+      account: 'cuenta_comun',
+      kind: 'aportacion',
+      amount: 250,
+      date: '2026-12-02',
+      monthKey: '2026-12',
+      contributorUid: 'uid_laura',
+      recordedByUid: 'uid_carlos',
+      note: 'Transferencia de LAURA GÓMEZ',
+      createdAt: '2026-12-10T00:00:00.000Z',
+    },
+    {
+      id: 'amv_3',
+      account: 'cuenta_comun',
+      kind: 'aportacion',
+      amount: 200,
+      date: '2026-12-07',
+      monthKey: '2026-12',
+      contributorUid: 'uid_carlos',
+      recordedByUid: 'uid_carlos',
+      note: 'Una recarga de Google Pay con *4321',
+      createdAt: '2026-12-10T00:00:00.000Z',
+    },
+    {
+      id: 'amv_4',
+      account: 'cuenta_comun',
+      kind: 'retirada',
+      amount: 150,
+      date: '2026-12-08',
+      monthKey: '2026-12',
+      contributorUid: 'uid_carlos',
+      recordedByUid: 'uid_carlos',
+      note: 'Traspaso a Cuenta de ahorro',
+      createdAt: '2026-12-10T00:00:00.000Z',
+    },
+    {
+      id: 'amv_5',
+      account: 'ahorro',
+      kind: 'aportacion',
+      amount: 150,
+      date: '2026-12-08',
+      monthKey: '2026-12',
+      contributorOrigin: 'other',
+      contributorUid: '',
+      recordedByUid: 'uid_carlos',
+      note: 'Traspaso desde Cuenta común',
+      createdAt: '2026-12-10T00:00:00.000Z',
+    },
+  ];
+
+  const csvDay20 = [
+    csvDay10.split('\n').slice(0, 8).join('\n'), // filas 1..7 ya liquidadas
+    'Pago con tarjeta,Actual,2026-12-15 10:00:00,2026-12-15 13:30:00,Factura Agua,-42.35,0,EUR,COMPLETADO,667.87',
+    'Pago con tarjeta,Actual,2026-12-18 19:00:00,2026-12-19 08:15:00,Supermercado Nuevo,-51.20,0,EUR,COMPLETADO,616.67',
+  ].join('\n');
+
+  const plan20 = buildBankSyncPlan({
+    rawText: csvDay20,
+    existingTransactions: importedTxs,
+    existingAccountMovements: importedMovs,
+    keywordsMap: DEFAULT_CSV_KEYWORDS,
+    memberA,
+    memberB,
+    cardOwnerMemory: { '*4321': 'uid_carlos' },
+  });
+
+  // Todos los del 1..10 detectados como ya en Nido (0 duplicados) y solo 2 gastos nuevos propuestos
+  assert.equal(plan20.counts.alreadyInNido, 7); // 3 aportaciones + Mercadona + Alquiler + traspaso (salida Actual + entrada Depósito)
+  assert.equal(plan20.counts.newExpenses, 2); // Factura Agua + Supermercado Nuevo
+  assert.equal(plan20.counts.newContributions, 0);
+  assert.equal(plan20.counts.transfers, 0);
+});
+
+test('107. DemoHouseholdRepository.transferBetweenAccounts — traspaso atómico Cuenta común <-> Ahorro y bloqueo de mes cerrado', async () => {
+  const repo = new DemoHouseholdRepository();
+  const actor = { uid: 'demo-user-a', displayName: 'Alex', email: 'alex@demo.nido', photoURL: '' };
+  let movs: AccountMovement[] = [];
+  const unsub = repo.subscribeAccountMovements('demo-household-nido', (list) => {
+    movs = list;
+  });
+
+  const beforeCount = movs.length;
+  const res = await repo.transferBetweenAccounts(
+    'demo-household-nido',
+    {
+      fromAccount: 'cuenta_comun',
+      toAccount: 'ahorro',
+      amount: 275.5,
+      date: '2026-12-12',
+      note: 'Ahorro mensual Revolut',
+    },
+    actor
+  );
+
+  assert.ok(res.withdrawalId);
+  assert.ok(res.depositId);
+  assert.equal(movs.length, beforeCount + 2);
+  const w = movs.find((m) => m.id === res.withdrawalId)!;
+  const d = movs.find((m) => m.id === res.depositId)!;
+  assert.equal(w.account, 'cuenta_comun');
+  assert.equal(w.kind, 'retirada');
+  assert.equal(w.amount, 275.5);
+  assert.equal(d.account, 'ahorro');
+  assert.equal(d.kind, 'aportacion');
+  assert.equal(d.contributorOrigin, 'other');
+  assert.equal(d.amount, 275.5);
+
+  await assert.rejects(
+    () =>
+      repo.transferBetweenAccounts(
+        'demo-household-nido',
+        {
+          fromAccount: 'cuenta_comun',
+          toAccount: 'cuenta_comun',
+          amount: 100,
+          date: '2026-12-12',
+        },
+        actor
+      ),
+    /distintas/
+  );
+
+  unsub();
+});
+
 
 
 

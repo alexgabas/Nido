@@ -1530,38 +1530,50 @@ export const MensualView: React.FC = () => {
           </button>
         </div>
 
-        {/* Clean 2-tab switch for Sencillo */}
-        <div
-          role="tablist"
-          aria-label="Secciones de Mensual"
-          className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={simpleSubTab === 'movimientos'}
-            onClick={() => setSimpleSubTab('movimientos')}
-            className={`min-h-[42px] rounded-xl text-xs sm:text-sm font-semibold transition-colors ${
-              simpleSubTab === 'movimientos'
-                ? 'bg-white dark:bg-[#132025] text-[#0E5A64] dark:text-[#5EEAD4] shadow-xs'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
+        {/* Clean 2-tab switch + direct CSV sync for Sencillo */}
+        <div className="flex items-center gap-2">
+          <div
+            role="tablist"
+            aria-label="Secciones de Mensual"
+            className="flex-1 grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800"
           >
-            Movimientos ({simpleList.length})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={simpleSubTab === 'resumen'}
-            onClick={() => setSimpleSubTab('resumen')}
-            className={`min-h-[42px] rounded-xl text-xs sm:text-sm font-semibold transition-colors ${
-              simpleSubTab === 'resumen'
-                ? 'bg-white dark:bg-[#132025] text-[#0E5A64] dark:text-[#5EEAD4] shadow-xs'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            Resumen y cuenta
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={simpleSubTab === 'movimientos'}
+              onClick={() => setSimpleSubTab('movimientos')}
+              className={`min-h-[42px] rounded-xl text-xs sm:text-sm font-semibold transition-colors ${
+                simpleSubTab === 'movimientos'
+                  ? 'bg-white dark:bg-[#132025] text-[#0E5A64] dark:text-[#5EEAD4] shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Movimientos ({simpleList.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={simpleSubTab === 'resumen'}
+              onClick={() => setSimpleSubTab('resumen')}
+              className={`min-h-[42px] rounded-xl text-xs sm:text-sm font-semibold transition-colors ${
+                simpleSubTab === 'resumen'
+                  ? 'bg-white dark:bg-[#132025] text-[#0E5A64] dark:text-[#5EEAD4] shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Resumen y cuenta
+            </button>
+          </div>
+          {!isClosed && (
+            <button
+              type="button"
+              onClick={() => setCsvImportOpen(true)}
+              className="min-h-[46px] px-3 rounded-2xl border border-[#0E5A64]/35 bg-[#0E5A64]/8 text-[#0E5A64] dark:text-[#5EEAD4] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#0E5A64]/15 shrink-0 transition-colors"
+            >
+              <Upload className="w-4 h-4" />
+              <span>CSV</span>
+            </button>
+          )}
         </div>
 
         {isClosed && (
@@ -1851,6 +1863,14 @@ export const MensualView: React.FC = () => {
           onAfterTransactionCreated={invalidateScopedHistoryCache}
         />
 
+        <BankCsvImportModal
+          open={csvImportOpen}
+          onClose={() => setCsvImportOpen(false)}
+          onImported={() => {
+            invalidateScopedHistoryCache();
+          }}
+        />
+
         <ConfirmDialog
           open={Boolean(deleteTarget)}
           title="Eliminar gasto"
@@ -1896,6 +1916,18 @@ export const MensualView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 shrink-0" ref={moreMenuRef}>
+          {!isClosed && (
+            <button
+              type="button"
+              onClick={() => setCsvImportOpen(true)}
+              className="min-h-[42px] px-3 rounded-xl border border-[#0E5A64]/35 bg-[#0E5A64]/8 text-[#0E5A64] dark:text-[#5EEAD4] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#0E5A64]/15 transition-colors"
+            >
+              <Upload className="w-4 h-4" />
+              <span className="hidden sm:inline">Sincronizar CSV</span>
+              <span className="sm:hidden">CSV</span>
+            </button>
+          )}
+
           {!isClosed && (
             <button
               type="button"

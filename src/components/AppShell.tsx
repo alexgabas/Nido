@@ -286,28 +286,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     <p className="px-3 pt-1 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       Hogar
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveTab('mudanza');
-                        setMenuOpen(false);
-                      }}
-                      className={`w-full min-h-[44px] px-3 rounded-xl text-left text-xs font-semibold flex items-center justify-between hover:bg-slate-100 dark:hover:bg-slate-800 ${
-                        activeTab === 'mudanza'
-                          ? 'bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4]'
-                          : ''
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5">
-                        {mudanzaCompleted ? (
-                          <Archive className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
-                        ) : (
-                          <Package className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
-                        )}
-                        <span>{mudanzaCompleted ? 'Histórico de mudanza' : 'Mudanza'}</span>
-                      </span>
-                    </button>
-
                     {uiMode === 'avanzado' && (
                       <button
                         type="button"

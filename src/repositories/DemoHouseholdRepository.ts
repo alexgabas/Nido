@@ -1273,6 +1273,81 @@ export class DemoHouseholdRepository implements HouseholdRepository {
     return { id, alreadyExisted: false };
   }
 
+  async transferBetweenAccounts(
+    _hid: string,
+    input: {
+      fromAccount: AccountMovementAccount;
+      toAccount: AccountMovementAccount;
+      amount: number;
+      date: string;
+      note?: string;
+    },
+    actor: UserProfileInput
+  ): Promise<{ withdrawalId: string; depositId: string }> {
+    if (input.fromAccount === input.toAccount) {
+      throw new Error('La cuenta de origen y la de destino deben ser distintas.');
+    }
+    const cleanAmount = roundCents(Number(input.amount));
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      throw new Error('Introduce un importe válido mayor que 0 €.');
+    }
+    if (!isValidLocalDateISO(input.date)) {
+      throw new Error('Selecciona una fecha válida.');
+    }
+    const monthKey = input.date.slice(0, 7);
+    this.assertMonthNotClosed(monthKey);
+
+    const withdrawalId = generateAccountMovementId();
+    const depositId = generateAccountMovementId();
+    const fromLabel = input.fromAccount === COMMON_ACCOUNT_ID ? 'Cuenta común' : 'Cuenta de ahorro';
+    const toLabel = input.toAccount === COMMON_ACCOUNT_ID ? 'Cuenta común' : 'Cuenta de ahorro';
+    const userNote = (input.note ?? '').trim().slice(0, 160);
+    const outNote = (
+      userNote ? `Traspaso a ${toLabel} · ${userNote}` : `Traspaso a ${toLabel}`
+    ).slice(0, MAX_LENGTHS.movementNote);
+    const inNote = (
+      userNote ? `Traspaso desde ${fromLabel} · ${userNote}` : `Traspaso desde ${fromLabel}`
+    ).slice(0, MAX_LENGTHS.movementNote);
+    const now = new Date().toISOString();
+
+    const withdrawal: AccountMovement = {
+      id: withdrawalId,
+      account: input.fromAccount,
+      kind: 'retirada',
+      amount: cleanAmount,
+      date: input.date,
+      monthKey,
+      contributorUid: actor.uid,
+      recordedByUid: actor.uid,
+      note: outNote,
+      createdAt: now,
+    };
+    const deposit: AccountMovement = {
+      id: depositId,
+      account: input.toAccount,
+      kind: 'aportacion',
+      amount: cleanAmount,
+      date: input.date,
+      monthKey,
+      contributorOrigin: 'other',
+      contributorUid: '',
+      recordedByUid: actor.uid,
+      note: inNote,
+      createdAt: now,
+    };
+
+    this.state.accountMovements = [deposit, withdrawal, ...this.state.accountMovements];
+    this.logActivity(
+      actor,
+      'create',
+      input.toAccount === COMMON_ACCOUNT_ID ? 'cuenta_comun' : 'cuenta_ahorro',
+      depositId,
+      `Traspaso ${fromLabel} → ${toLabel} (${cleanAmount} €)`
+    );
+    this.emit();
+    return { withdrawalId, depositId };
+  }
+
   async updateAccountMovement(
     _hid: string,
     id: string,

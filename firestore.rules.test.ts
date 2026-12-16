@@ -3974,10 +3974,16 @@ test('30. Cuentas compartidas — openingBalance acotado y accountMovements con 
   await assertSucceeds(
     dbAlex.doc('households/h1/monthClosures/2026-11').set({
       monthKey: '2026-11',
-      closedAt: ts,
-      closedBy: 'uid_alex',
       totalSpent: 0,
-      balanceSummary: 'En paz',
+      paidA: 0,
+      paidB: 0,
+      paidComun: 0,
+      shareA: 0,
+      shareB: 0,
+      balanceA: 0,
+      settlementText: 'En paz',
+      closedBy: 'uid_alex',
+      closedAt: ts,
     })
   );
   await assertFails(

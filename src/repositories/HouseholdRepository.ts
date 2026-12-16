@@ -352,6 +352,17 @@ export interface HouseholdRepository {
     id: string,
     actor: UserProfileInput
   ): Promise<void>;
+  transferBetweenAccounts(
+    householdId: string,
+    input: {
+      fromAccount: AccountMovementAccount;
+      toAccount: AccountMovementAccount;
+      amount: number;
+      date: string;
+      note?: string;
+    },
+    actor: UserProfileInput
+  ): Promise<{ withdrawalId: string; depositId: string }>;
   setMudanzaCompleted(
     householdId: string,
     completed: boolean,

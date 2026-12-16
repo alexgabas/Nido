@@ -1,11 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDownCircle,
+  ArrowLeftRight,
+  ArrowUpCircle,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   FileSpreadsheet,
   Lock,
+  ReceiptText,
   Settings2,
+  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
@@ -15,22 +22,26 @@ import {
   isSystemExpenseCategory,
 } from '../domain/categories';
 import {
-  buildParsedBankRows,
-  detectCsvDelimiter,
-  guessCsvColumns,
-  parseCsvMatrix,
   resolveKeywordsMap,
   suggestKeywordTokenFromDescription,
-  type CsvColumnMapping,
   type CsvDelimiter,
 } from '../domain/csvImport';
 import { resolveExpenseSplit } from '../domain/expenseSplitRules';
 import { formatDateES, formatEUR } from '../domain/finance';
 import { DEFAULT_CSV_KEYWORDS, EXPENSE_CATEGORY_LABELS } from '../domain/presets';
+import {
+  buildBankSyncPlan,
+  loadCardOwnerMemory,
+  saveCardOwnerMemory,
+  type BankSyncRow,
+  type RevolutSyncMapping,
+} from '../domain/revolutCsvSync';
 import type { BankCsvImportItem } from '../repositories/HouseholdRepository';
 import { toUserFriendlyErrorMessage } from '../services/firebase';
 import {
   COMMON_ACCOUNT_ID,
+  type AccountMovementAccount,
+  type AccountMovementOrigin,
   type CsvCategoryKeywords,
   type ExpenseCategory,
   type Transaction,
@@ -40,18 +51,24 @@ interface BankCsvImportModalProps {
   open: boolean;
   onClose: () => void;
   onImported?: (count: number) => void;
+  initialAccount?: AccountMovementAccount;
 }
 
 interface RowOverride {
   selected?: boolean;
   category?: ExpenseCategory;
   isPrivate?: boolean;
+  contributorOrigin?: AccountMovementOrigin;
+  contributorUid?: string;
 }
+
+type RowViewFilter = 'pending_apply' | 'all' | 'already_in_nido';
 
 export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
   open,
   onClose,
   onImported,
+  initialAccount = COMMON_ACCOUNT_ID,
 }) => {
   const {
     household,
@@ -62,6 +79,7 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
     effectiveSplitPctA,
     monthClosures,
     recentTransactions,
+    accountMovements,
     customCategories,
     categoryRegistry,
     repo,
@@ -69,19 +87,19 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
   } = useNido();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [fileName, setFileName] = useState<string | null>(null);
   const [rawText, setRawText] = useState('');
-  const [delimiter, setDelimiter] = useState<CsvDelimiter>(';');
+  const [delimiterOverride, setDelimiterOverride] = useState<CsvDelimiter | undefined>(undefined);
   const [hasHeader, setHasHeader] = useState(true);
-  const [ignoreIncome, setIgnoreIncome] = useState(true);
+  const [mappingOverride, setMappingOverride] = useState<Partial<RevolutSyncMapping>>({});
+  const [productFilter, setProductFilter] = useState<string>('ALL');
+  const [viewFilter, setViewFilter] = useState<RowViewFilter>('pending_apply');
   const [defaultPaidBy, setDefaultPaidBy] = useState<string>(COMMON_ACCOUNT_ID);
-  const [mapping, setMapping] = useState<CsvColumnMapping>({
-    dateIndex: 0,
-    conceptIndex: 1,
-    amountIndex: 2,
-  });
   const [rowOverrides, setRowOverrides] = useState<Record<number, RowOverride>>({});
+  const [cardOwnerMemory, setCardOwnerMemory] = useState<Record<string, string>>({});
 
-  // Editable keyword rules
+  // Advanced collapsible panels
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [keywordsOpen, setKeywordsOpen] = useState(false);
   const [draftKeywords, setDraftKeywords] = useState<Record<ExpenseCategory, string>>(() =>
     resolveKeywordsMap(household?.csvKeywords, customCategories)
@@ -94,12 +112,16 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
   } | null>(null);
   const [savingQuickKeyword, setSavingQuickKeyword] = useState(false);
 
-  // Full history for accurate duplicate detection
+  // Full history for accurate overlapping duplicate detection
   const [historyTx, setHistoryTx] = useState<Transaction[]>(recentTransactions);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const hasPartner = Boolean(memberB && memberB.uid !== memberA?.uid);
+  const nameA = memberA?.displayName?.split(' ')[0] || 'Persona 1';
+  const nameB = memberB?.displayName?.split(' ')[0] || 'Persona 2';
 
   useEffect(() => {
     if (!open) return;
@@ -108,7 +130,20 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
     setRowOverrides({});
     setKeywordPrompt(null);
     setDefaultPaidBy(COMMON_ACCOUNT_ID);
-  }, [open, household?.csvKeywords, customCategories]);
+    setCardOwnerMemory(loadCardOwnerMemory(householdId));
+  }, [open, household?.csvKeywords, customCategories, householdId]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !importing) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, importing, onClose]);
 
   useEffect(() => {
     if (!open || !householdId || !currentUserProfile) return;
@@ -135,78 +170,116 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
     [monthClosures]
   );
 
-  const matrix = useMemo(() => {
-    if (!rawText.trim()) return [];
-    return parseCsvMatrix(rawText, delimiter);
-  }, [rawText, delimiter]);
+  const plan = useMemo(
+    () =>
+      buildBankSyncPlan({
+        rawText,
+        explicitDelimiter: delimiterOverride,
+        hasHeader,
+        mappingOverride,
+        defaultAccount: initialAccount,
+        existingTransactions: historyTx,
+        existingAccountMovements: accountMovements,
+        keywordsMap: draftKeywords,
+        customCategories,
+        memberA,
+        memberB,
+        cardOwnerMemory,
+      }),
+    [
+      rawText,
+      delimiterOverride,
+      hasHeader,
+      mappingOverride,
+      initialAccount,
+      historyTx,
+      accountMovements,
+      draftKeywords,
+      customCategories,
+      memberA,
+      memberB,
+      cardOwnerMemory,
+    ]
+  );
 
-  const headers = useMemo(() => {
-    if (matrix.length === 0) return [];
-    const first = matrix[0];
-    if (hasHeader) return first.map((h, i) => h || `Columna ${i + 1}`);
-    return first.map((_, i) => `Columna ${i + 1}`);
-  }, [matrix, hasHeader]);
-
-  const dataRows = useMemo(() => {
-    if (matrix.length === 0) return [];
-    return hasHeader ? matrix.slice(1) : matrix;
-  }, [matrix, hasHeader]);
-
-  const parsedRows = useMemo(() => {
-    if (dataRows.length === 0) return [];
-    return buildParsedBankRows(dataRows, mapping, historyTx, draftKeywords, customCategories);
-  }, [dataRows, mapping, historyTx, draftKeywords, customCategories]);
-
-  const isRowDisabled = (rowIndex: number): { disabled: boolean; reason: string | null } => {
-    const row = parsedRows[rowIndex];
-    if (!row) return { disabled: true, reason: 'Fila no válida' };
-    if (row.error) return { disabled: true, reason: row.error };
+  const isRowDisabled = (row: BankSyncRow): { disabled: boolean; reason: string | null } => {
+    if (row.status === 'error') return { disabled: true, reason: row.error || 'Fila no válida' };
+    if (row.status === 'pending_bank') return { disabled: true, reason: 'Pendiente en banco' };
+    if (row.status === 'reverted_bank') return { disabled: true, reason: 'Revertido' };
+    if (row.status === 'paired_transfer') return { disabled: true, reason: 'Enlazado a traspaso' };
     if (row.monthKey && closedMonthKeys.has(row.monthKey)) {
       return { disabled: true, reason: 'Mes cerrado' };
     }
-    if (ignoreIncome && row.isIncome) {
-      return { disabled: true, reason: 'Ingreso ignorado' };
+    if (productFilter !== 'ALL' && row.rawProduct && row.rawProduct !== productFilter) {
+      return { disabled: true, reason: 'Otra subcuenta' };
     }
     return { disabled: false, reason: null };
   };
 
-  const getRowSelected = (rowIndex: number): boolean => {
-    const row = parsedRows[rowIndex];
-    if (!row) return false;
-    const status = isRowDisabled(rowIndex);
+  const getRowSelected = (row: BankSyncRow): boolean => {
+    const status = isRowDisabled(row);
     if (status.disabled) return false;
-    const override = rowOverrides[rowIndex];
+    const override = rowOverrides[row.rowIndex];
     if (override?.selected !== undefined) return override.selected;
-    return !row.isDuplicate;
+    return row.status === 'new';
   };
 
-  const getRowCategory = (rowIndex: number): ExpenseCategory => {
-    const override = rowOverrides[rowIndex];
-    if (override?.category) return override.category;
-    return parsedRows[rowIndex]?.suggestedCategory ?? 'otros';
+  const getRowCategory = (row: BankSyncRow): ExpenseCategory => {
+    return rowOverrides[row.rowIndex]?.category ?? row.suggestedCategory ?? 'otros';
   };
 
-  const getRowPrivate = (rowIndex: number): boolean => {
-    return Boolean(rowOverrides[rowIndex]?.isPrivate);
+  const getRowPrivate = (row: BankSyncRow): boolean => {
+    return Boolean(rowOverrides[row.rowIndex]?.isPrivate);
   };
 
-  const selectedCount = useMemo(
-    () => parsedRows.filter((_, idx) => getRowSelected(idx)).length,
-    [parsedRows, rowOverrides, ignoreIncome, closedMonthKeys]
+  const getRowContributor = (
+    row: BankSyncRow
+  ): { origin: AccountMovementOrigin; uid: string } => {
+    const ov = rowOverrides[row.rowIndex];
+    if (ov?.contributorOrigin) {
+      return {
+        origin: ov.contributorOrigin,
+        uid: ov.contributorOrigin === 'other' ? '' : ov.contributorUid ?? '',
+      };
+    }
+    return {
+      origin: row.detectedContributor.origin,
+      uid: row.detectedContributor.uid,
+    };
+  };
+
+  const visibleRows = useMemo(() => {
+    return plan.rows.filter((row) => {
+      if (productFilter !== 'ALL' && row.rawProduct && row.rawProduct !== productFilter) {
+        return false;
+      }
+      if (viewFilter === 'pending_apply') {
+        return row.status === 'new';
+      }
+      if (viewFilter === 'already_in_nido') {
+        return row.status === 'already_in_nido';
+      }
+      return true;
+    });
+  }, [plan.rows, productFilter, viewFilter]);
+
+  const selectedRows = useMemo(
+    () => plan.rows.filter((row) => getRowSelected(row)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [plan.rows, rowOverrides, closedMonthKeys, productFilter]
   );
 
   if (!open) return null;
 
-  const loadCsvContent = (text: string) => {
+  const loadCsvContent = (text: string, name?: string) => {
     setError(null);
-    const detected = detectCsvDelimiter(text);
-    setDelimiter(detected);
-    setRawText(text);
+    setFileName(name ?? null);
+    setDelimiterOverride(undefined);
+    setMappingOverride({});
+    setProductFilter('ALL');
+    setViewFilter('pending_apply');
     setRowOverrides({});
-    const parsed = parseCsvMatrix(text, detected);
-    if (parsed.length > 0) {
-      setMapping(guessCsvColumns(parsed[0]));
-    }
+    setRawText(text);
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -215,9 +288,31 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
     if (!file) return;
     try {
       const content = await file.text();
-      loadCsvContent(content);
+      loadCsvContent(content, file.name);
     } catch {
       setError('No se pudo leer el archivo CSV.');
+    }
+  };
+
+  const handleSelectContributorForRow = (
+    row: BankSyncRow,
+    origin: AccountMovementOrigin,
+    uid: string
+  ) => {
+    setRowOverrides((prev) => ({
+      ...prev,
+      [row.rowIndex]: {
+        ...prev[row.rowIndex],
+        contributorOrigin: origin,
+        contributorUid: origin === 'other' ? '' : uid,
+      },
+    }));
+    // Si tiene terminación de tarjeta (ej. *0170 en Google Pay), recordarla para próximas cargas
+    const suffix = row.detectedContributor.cardSuffix;
+    if (suffix && householdId) {
+      const val = origin === 'other' ? 'other' : uid;
+      saveCardOwnerMemory(householdId, suffix, val);
+      setCardOwnerMemory((prev) => ({ ...prev, [suffix]: val }));
     }
   };
 
@@ -253,70 +348,94 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
           );
         }
       }
-      showToast('Reglas de palabras clave guardadas');
+      showToast('Palabras clave de categorización guardadas');
+      setKeywordsOpen(false);
     } catch (err) {
-      setError(toUserFriendlyErrorMessage(err, 'No se pudieron guardar las reglas.'));
+      setError(toUserFriendlyErrorMessage(err, 'No se pudieron guardar las palabras clave.'));
     } finally {
       setSavingKeywords(false);
     }
   };
 
-  const handleConfirmQuickKeyword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!householdId || !keywordPrompt || !currentUserProfile) return;
-    const cleanKw = keywordPrompt.keyword.trim().toLowerCase();
-    if (cleanKw.length < 2) {
-      setError('Escribe una palabra clave de al menos 2 caracteres.');
+  const handleCategoryChange = (row: BankSyncRow, nextCategory: ExpenseCategory) => {
+    setRowOverrides((prev) => ({
+      ...prev,
+      [row.rowIndex]: { ...prev[row.rowIndex], category: nextCategory },
+    }));
+    if (nextCategory === 'otros' || nextCategory === row.suggestedCategory) {
+      setKeywordPrompt(null);
       return;
     }
-    const cat = keywordPrompt.targetCategory;
-    const existingList = (draftKeywords[cat] || '')
+    const suggestedToken = suggestKeywordTokenFromDescription(row.concept);
+    if (!suggestedToken) {
+      setKeywordPrompt(null);
+      return;
+    }
+    const existingList = (draftKeywords[nextCategory] ?? '')
       .split(',')
-      .map((s) => s.trim())
+      .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
-    const alreadyExists = existingList.some((item) => item.toLowerCase() === cleanKw);
-    const nextList = alreadyExists ? existingList : [...existingList, cleanKw];
-    const nextKwString = nextList.join(', ');
-    const nextKeywords: Record<ExpenseCategory, string> = {
-      ...draftKeywords,
-      [cat]: nextKwString,
-    };
+    if (existingList.includes(suggestedToken.toLowerCase())) {
+      setKeywordPrompt(null);
+      return;
+    }
+    setKeywordPrompt({
+      rowIndex: row.rowIndex,
+      keyword: suggestedToken,
+      targetCategory: nextCategory,
+    });
+  };
+
+  const handleConfirmQuickKeyword = async () => {
+    if (!keywordPrompt || !householdId || !currentUserProfile) return;
+    const cleanToken = keywordPrompt.keyword.trim().toLowerCase();
+    if (!cleanToken) {
+      setKeywordPrompt(null);
+      return;
+    }
+    const targetCat = keywordPrompt.targetCategory;
+    const currentCsv = draftKeywords[targetCat] ?? '';
+    const existingTokens = currentCsv
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const alreadyExists = existingTokens.some((t) => t.toLowerCase() === cleanToken);
+    const nextCsv = alreadyExists ? currentCsv : [...existingTokens, cleanToken].join(', ');
+    const nextDraft = { ...draftKeywords, [targetCat]: nextCsv };
 
     setSavingQuickKeyword(true);
     setError(null);
     try {
-      if (isCustomCategoryId(cat)) {
-        const targetCustom = customCategories.find((c) => c.id === cat);
-        if (!targetCustom) {
-          throw new Error('No se encontró la categoría personalizada.');
-        }
-        await repo.upsertCustomCategory(
-          householdId,
-          {
-            id: targetCustom.id,
-            name: targetCustom.name,
-            color: targetCustom.color,
-            icon: targetCustom.icon,
-            archived: targetCustom.archived,
-            order: targetCustom.order,
-            csvKeywords: nextKwString,
-          },
-          currentUserProfile
-        );
-      } else {
+      if (isSystemExpenseCategory(targetCat)) {
         const systemPayload: CsvCategoryKeywords = {};
         for (const sysCat of Object.keys(EXPENSE_CATEGORY_LABELS) as ExpenseCategory[]) {
-          if (isSystemExpenseCategory(sysCat) && typeof nextKeywords[sysCat] === 'string') {
-            systemPayload[sysCat] = nextKeywords[sysCat];
+          if (isSystemExpenseCategory(sysCat) && typeof nextDraft[sysCat] === 'string') {
+            systemPayload[sysCat] = nextDraft[sysCat];
           }
         }
         await repo.updateCsvKeywords(householdId, systemPayload);
+      } else if (isCustomCategoryId(targetCat)) {
+        const customCat = customCategories.find((c) => c.id === targetCat);
+        if (customCat) {
+          await repo.upsertCustomCategory(
+            householdId,
+            {
+              id: customCat.id,
+              name: customCat.name,
+              color: customCat.color,
+              icon: customCat.icon,
+              archived: customCat.archived,
+              order: customCat.order,
+              csvKeywords: nextCsv,
+            },
+            currentUserProfile
+          );
+        }
       }
-      setDraftKeywords(nextKeywords);
+      setDraftKeywords(nextDraft);
+      const catLabel = categoryRegistry.getLabel(targetCat);
+      showToast(`Recordado «${cleanToken}» → ${catLabel} para futuras cargas`);
       setKeywordPrompt(null);
-      showToast(
-        `Palabra clave «${cleanKw}» guardada para ${categoryRegistry.getLabel(cat)}`
-      );
     } catch (err) {
       setError(toUserFriendlyErrorMessage(err, 'No se pudo guardar la palabra clave.'));
     } finally {
@@ -324,536 +443,870 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
     }
   };
 
-  const handleImport = async () => {
-    if (!householdId || !currentUserProfile) return;
-    const items: BankCsvImportItem[] = [];
-    for (let i = 0; i < parsedRows.length; i++) {
-      if (!getRowSelected(i)) continue;
-      const row = parsedRows[i];
-      if (!row.dateISO || !row.monthKey) continue;
-      const rowCat = getRowCategory(i);
-      const isPriv = getRowPrivate(i);
-      const rowSplitPctA = isPriv
-        ? currentUserProfile.uid === memberB?.uid
-          ? 0
-          : 100
-        : resolveExpenseSplit({
-            categoryId: rowCat,
-            expenseSplitRules: household?.expenseSplitRules,
-            settings: household?.settings,
-            incomeConfig: household?.incomeConfig,
-            fallbackHouseholdSplitPctA: effectiveSplitPctA,
-          }).splitPctA;
-      items.push({
-        monthKey: row.monthKey,
-        concept: row.concept,
-        category: rowCat,
-        amount: row.absAmount,
-        date: row.dateISO,
-        paidBy: isPriv ? currentUserProfile.uid : defaultPaidBy,
-        splitPctA: rowSplitPctA,
-        isPrivate: isPriv,
-        notes: 'Importado desde CSV bancario',
-      });
-    }
-    if (items.length === 0) return;
+  const handleToggleAllVisible = (checked: boolean) => {
+    setRowOverrides((prev) => {
+      const next = { ...prev };
+      for (const row of visibleRows) {
+        if (!isRowDisabled(row).disabled) {
+          next[row.rowIndex] = { ...next[row.rowIndex], selected: checked };
+        }
+      }
+      return next;
+    });
+  };
 
+  const handleApplySelected = async () => {
+    if (!householdId || !currentUserProfile || selectedRows.length === 0) return;
     setImporting(true);
     setError(null);
     try {
-      const count = await repo.importBankTransactions(householdId, items, currentUserProfile);
-      showToast(`Importados ${count} gastos del extracto`);
-      onImported?.(count);
+      const expenseItems: BankCsvImportItem[] = [];
+      let confirmedCount = 0;
+      let contributionCount = 0;
+      let withdrawalCount = 0;
+      let transferCount = 0;
+
+      for (const row of selectedRows) {
+        if (!row.dateISO || !row.monthKey) continue;
+
+        if (row.action === 'expense') {
+          const isPrivate = getRowPrivate(row);
+          const category = getRowCategory(row);
+          const resolvedSplit = resolveExpenseSplit({
+            categoryId: category,
+            expenseSplitRules: household?.expenseSplitRules ?? null,
+            settings: household?.settings ?? null,
+            incomeConfig: household?.incomeConfig ?? null,
+            fallbackHouseholdSplitPctA: effectiveSplitPctA,
+          });
+          const effectivePayer = isPrivate ? currentUserProfile.uid : defaultPaidBy;
+          expenseItems.push({
+            date: row.dateISO,
+            monthKey: row.monthKey,
+            concept: row.concept,
+            amount: row.absAmount,
+            category,
+            paidBy: effectivePayer,
+            splitPctA: isPrivate ? (memberA?.uid === currentUserProfile.uid ? 100 : 0) : resolvedSplit.splitPctA,
+            isPrivate,
+            notes: plan.isRevolutFormat ? 'Sincronizado desde CSV Revolut' : 'Importado desde CSV bancario',
+          });
+        } else if (row.action === 'confirm_scheduled' && row.scheduledMatch) {
+          const originalTx = historyTx.find((t) => t.id === row.scheduledMatch!.txId);
+          if (originalTx && (row.scheduledMatch.amountDiffers || originalTx.date !== row.dateISO)) {
+            await repo.upsertTransaction(
+              householdId,
+              {
+                ...originalTx,
+                id: originalTx.id,
+                amount: row.absAmount,
+                date: row.dateISO,
+                monthKey: row.monthKey,
+                chargeConfirmed: true,
+              },
+              currentUserProfile
+            );
+          } else {
+            await repo.confirmTransactionCharge(
+              householdId,
+              row.scheduledMatch.txId,
+              currentUserProfile
+            );
+          }
+          confirmedCount += 1;
+        } else if (row.action === 'contribution') {
+          const contributor = getRowContributor(row);
+          await repo.addAccountMovement(
+            householdId,
+            {
+              account: row.account,
+              kind: 'aportacion',
+              amount: row.absAmount,
+              date: row.dateISO,
+              contributorOrigin: contributor.origin,
+              contributorUid: contributor.origin === 'other' ? '' : contributor.uid || currentUserProfile.uid,
+              note: row.concept,
+            },
+            currentUserProfile
+          );
+          contributionCount += 1;
+        } else if (row.action === 'withdrawal') {
+          await repo.addAccountMovement(
+            householdId,
+            {
+              account: row.account,
+              kind: 'retirada',
+              amount: row.absAmount,
+              date: row.dateISO,
+              contributorOrigin: 'member',
+              contributorUid: currentUserProfile.uid,
+              note: row.concept,
+            },
+            currentUserProfile
+          );
+          withdrawalCount += 1;
+        } else if (row.action === 'transfer' && row.transferFrom && row.transferTo) {
+          await repo.transferBetweenAccounts(
+            householdId,
+            {
+              fromAccount: row.transferFrom,
+              toAccount: row.transferTo,
+              amount: row.absAmount,
+              date: row.dateISO,
+              note: row.concept,
+            },
+            currentUserProfile
+          );
+          transferCount += 1;
+        }
+      }
+
+      let importedExpenses = 0;
+      if (expenseItems.length > 0) {
+        importedExpenses = await repo.importBankTransactions(
+          householdId,
+          expenseItems,
+          currentUserProfile
+        );
+      }
+
+      const totalApplied =
+        importedExpenses + confirmedCount + contributionCount + withdrawalCount + transferCount;
+      const summaryParts: string[] = [];
+      if (importedExpenses > 0) summaryParts.push(`${importedExpenses} gasto${importedExpenses === 1 ? '' : 's'}`);
+      if (contributionCount > 0) summaryParts.push(`${contributionCount} aportaci${contributionCount === 1 ? 'ón' : 'ones'}`);
+      if (confirmedCount > 0) summaryParts.push(`${confirmedCount} recibo${confirmedCount === 1 ? '' : 's'} confirmado${confirmedCount === 1 ? '' : 's'}`);
+      if (transferCount > 0) summaryParts.push(`${transferCount} traspaso${transferCount === 1 ? '' : 's'}`);
+      if (withdrawalCount > 0) summaryParts.push(`${withdrawalCount} retirada${withdrawalCount === 1 ? '' : 's'}`);
+
+      showToast(
+        summaryParts.length > 0
+          ? `Sincronizado: ${summaryParts.join(' · ')}`
+          : 'Sin movimientos nuevos que aplicar'
+      );
+      onImported?.(totalApplied);
+      setRawText('');
+      setFileName(null);
+      setRowOverrides({});
       onClose();
     } catch (err) {
-      setError(
-        toUserFriendlyErrorMessage(err, 'No se pudo completar la importación del CSV.')
-      );
+      setError(toUserFriendlyErrorMessage(err, 'No se pudieron aplicar los movimientos del CSV.'));
     } finally {
       setImporting(false);
     }
   };
 
-  const nameA = memberA?.displayName?.trim() || 'Persona A';
-  const nameB = memberB?.displayName?.trim() || 'Pareja';
+  const renderActionBadge = (row: BankSyncRow) => {
+    if (row.status === 'already_in_nido') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+          <CheckCircle2 className="w-3 h-3 text-[#15803D] dark:text-[#4ADE80]" />
+          <span>Ya en Nido</span>
+        </span>
+      );
+    }
+    if (row.status === 'pending_bank') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300">
+          <Clock className="w-3 h-3" />
+          <span>Pendiente banco</span>
+        </span>
+      );
+    }
+    if (row.status === 'reverted_bank') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500">
+          Revertido
+        </span>
+      );
+    }
+    if (row.action === 'confirm_scheduled') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#0E5A64]/12 text-[#0E5A64] dark:text-[#5EEAD4]">
+          <ReceiptText className="w-3 h-3" />
+          <span>Confirmar recibo</span>
+        </span>
+      );
+    }
+    if (row.action === 'contribution') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 dark:bg-emerald-950/50 text-[#15803D] dark:text-[#4ADE80]">
+          <ArrowUpCircle className="w-3 h-3" />
+          <span>Aportación · {row.account === 'ahorro' ? 'Ahorro' : 'Común'}</span>
+        </span>
+      );
+    }
+    if (row.action === 'transfer') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-100 dark:bg-sky-950/50 text-sky-800 dark:text-sky-300">
+          <ArrowLeftRight className="w-3 h-3" />
+          <span>
+            Traspaso {row.transferFrom === COMMON_ACCOUNT_ID ? 'Común → Ahorro' : 'Ahorro → Común'}
+          </span>
+        </span>
+      );
+    }
+    if (row.action === 'withdrawal') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300">
+          <ArrowDownCircle className="w-3 h-3" />
+          <span>Retirada ahorro</span>
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+        Gasto · Común
+      </span>
+    );
+  };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="csv-import-title"
+      aria-labelledby="bank-csv-title"
     >
-      <div className="w-full sm:max-w-4xl rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4 max-h-[92vh] flex flex-col">
-        <div className="flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2.5">
-            <span className="w-10 h-10 rounded-xl bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4] flex items-center justify-center">
+      <div className="w-full sm:max-w-4xl max-h-[94vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+        {/* Header */}
+        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-100 dark:border-slate-800 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-10 h-10 rounded-xl bg-[#0E5A64]/12 text-[#0E5A64] dark:text-[#5EEAD4] flex items-center justify-center shrink-0">
               <FileSpreadsheet className="w-5 h-5" />
             </span>
-            <div>
-              <h2 id="csv-import-title" className="font-display text-lg font-bold">
-                Importar extracto bancario (CSV)
+            <div className="min-w-0">
+              <h2 id="bank-csv-title" className="font-display text-lg font-bold leading-tight">
+                Sincronizar extracto CSV (Revolut / Banco)
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Detecta ; o , y decimales con coma, evita duplicados y sugiere categorías.
+                100 % local en tu dispositivo · Detecta duplicados, aportaciones, recibos y ahorro sin repetir días anteriores.
               </p>
             </div>
           </div>
           <button
             type="button"
+            aria-label="Cerrar"
+            disabled={importing}
             onClick={onClose}
-            aria-label="Cerrar importador CSV"
-            className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="min-h-[44px] min-w-[44px] -mr-2 -mt-1 rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {error && (
-          <div
-            role="alert"
-            className="rounded-xl bg-[#DC4C3E]/10 text-[#B42318] dark:text-[#FCA5A5] px-3.5 py-2.5 text-xs font-medium shrink-0"
-          >
-            {error}
-          </div>
-        )}
-
-        <div className="flex-1 overflow-y-auto space-y-4 pr-0.5">
-          {/* Upload / Paste CSV */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-[#F6F8F8] dark:bg-slate-900/60 p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".csv,.txt,text/csv,text/plain"
-                onChange={(e) => void handleFileChange(e)}
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="min-h-[44px] px-4 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2"
-              >
-                <Upload className="w-4 h-4" />
-                <span>Subir archivo CSV</span>
-              </button>
-
-              <div className="flex items-center gap-2 text-xs">
-                <span className="text-slate-600 dark:text-slate-400">Separador:</span>
-                {([';', ','] as const).map((del) => (
-                  <button
-                    key={del}
-                    type="button"
-                    onClick={() => setDelimiter(del)}
-                    className={`min-h-[44px] px-3 rounded-lg border font-mono font-bold ${
-                      delimiter === del
-                        ? 'border-[#0E5A64] bg-[#0E5A64] text-white'
-                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-[#132025]'
-                    }`}
-                  >
-                    {del === ';' ? 'Punto y coma (;)' : 'Coma (,)'}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <textarea
-              aria-label="O pega aquí el contenido del CSV"
-              rows={3}
-              value={rawText}
-              onChange={(e) => loadCsvContent(e.target.value)}
-              placeholder="O pega aquí las líneas de tu extracto (Fecha;Concepto;Importe)..."
-              className="w-full p-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs"
+        {/* Scrollable body */}
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+          {/* File upload bar */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,text/csv,text/plain"
+              onChange={(e) => void handleFileChange(e)}
+              className="hidden"
             />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="min-h-[44px] px-4 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+            >
+              <Upload className="w-4 h-4" />
+              <span>{fileName ? 'Cargar otro CSV' : 'Subir extracto CSV de Revolut'}</span>
+            </button>
+
+            {fileName && (
+              <span className="text-xs font-medium text-slate-600 dark:text-slate-300 truncate max-w-[240px]">
+                {fileName}
+              </span>
+            )}
+
+            {plan.isRevolutFormat && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 dark:bg-emerald-950/50 text-[#15803D] dark:text-[#4ADE80] text-xs font-bold">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Formato Revolut detectado</span>
+              </span>
+            )}
+
+            {loadingHistory && (
+              <span className="text-xs text-slate-400">Cargando histórico para evitar duplicados...</span>
+            )}
           </div>
 
-          {/* Column mapping & import options */}
-          {headers.length > 0 && (
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <div>
-                  <label htmlFor="csv-col-date" className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                    Columna Fecha
-                  </label>
-                  <select
-                    id="csv-col-date"
-                    value={mapping.dateIndex}
-                    onChange={(e) =>
-                      setMapping((m) => ({ ...m, dateIndex: Number(e.target.value) }))
-                    }
-                    className="w-full min-h-[44px] px-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                  >
-                    {headers.map((h, idx) => (
-                      <option key={idx} value={idx}>
-                        {h}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="csv-col-concept" className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                    Columna Concepto
-                  </label>
-                  <select
-                    id="csv-col-concept"
-                    value={mapping.conceptIndex}
-                    onChange={(e) =>
-                      setMapping((m) => ({ ...m, conceptIndex: Number(e.target.value) }))
-                    }
-                    className="w-full min-h-[44px] px-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                  >
-                    {headers.map((h, idx) => (
-                      <option key={idx} value={idx}>
-                        {h}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="csv-col-amount" className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                    Columna Importe
-                  </label>
-                  <select
-                    id="csv-col-amount"
-                    value={mapping.amountIndex}
-                    onChange={(e) =>
-                      setMapping((m) => ({ ...m, amountIndex: Number(e.target.value) }))
-                    }
-                    className="w-full min-h-[44px] px-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                  >
-                    {headers.map((h, idx) => (
-                      <option key={idx} value={idx}>
-                        {h}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="csv-default-payer" className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                    Pagador por defecto
-                  </label>
-                  <select
-                    id="csv-default-payer"
-                    value={defaultPaidBy}
-                    onChange={(e) => setDefaultPaidBy(e.target.value)}
-                    className="w-full min-h-[44px] px-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                  >
-                    <option value={COMMON_ACCOUNT_ID}>Cuenta común</option>
-                    {memberA && <option value={memberA.uid}>{nameA}</option>}
-                    {memberB && <option value={memberB.uid}>{nameB}</option>}
-                  </select>
-                </div>
+          {!rawText.trim() && (
+            <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-[#F6F8F8] dark:bg-slate-900/50 p-5 space-y-3">
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-[#0F1F24] dark:text-[#F0F5F6]">
+                  ¿Cómo exportar desde Revolut?
+                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  En tu cuenta conjunta de Revolut ve a <strong>Más → Extractos → Excel / CSV</strong>, elige el periodo y súbelo aquí. Si vuelves a subir un extracto con días ya importados (p. ej. día 10 y luego día 20), Nido marcará los anteriores como <strong>«Ya en Nido»</strong> automáticamente.
+                </p>
               </div>
-
-              <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={hasHeader}
-                    onChange={(e) => setHasHeader(e.target.checked)}
-                    className="w-4 h-4 accent-[#0E5A64]"
-                  />
-                  <span>La primera fila son cabeceras</span>
+              <div>
+                <label htmlFor="csv-paste-area" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  O pega el texto CSV aquí:
                 </label>
-
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={ignoreIncome}
-                    onChange={(e) => setIgnoreIncome(e.target.checked)}
-                    className="w-4 h-4 accent-[#0E5A64]"
-                  />
-                  <span>Ignorar ingresos / importes positivos</span>
-                </label>
+                <textarea
+                  id="csv-paste-area"
+                  rows={4}
+                  value={rawText}
+                  onChange={(e) => loadCsvContent(e.target.value)}
+                  placeholder="Tipo,Producto,Fecha de inicio,Fecha de finalización,Descripción,Importe,..."
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 font-mono text-xs"
+                />
               </div>
             </div>
           )}
 
-          {/* Editable Keyword Rules */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-            <button
-              type="button"
-              onClick={() => setKeywordsOpen((o) => !o)}
-              className="w-full min-h-[44px] flex items-center justify-between text-xs font-bold text-[#0F1F24] dark:text-[#F0F5F6]"
-            >
-              <span className="flex items-center gap-2">
-                <Settings2 className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
-                <span>Reglas de categoría por palabras clave (editables)</span>
-              </span>
-              {keywordsOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-            </button>
-
-            {keywordsOpen && (
-              <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-                <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                  Separa las palabras clave con comas (ej. «MERCADONA, BONPREU, CONSUM»). Se aplican al instante sobre la vista previa.
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {categoryRegistry.activeCategories
-                    .filter((cat) => cat.id !== 'otros')
-                    .map((cat) => (
-                      <div key={cat.id}>
-                        <label
-                          htmlFor={`kw-${cat.id}`}
-                          className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1"
-                        >
-                          {cat.label}
-                        </label>
-                        <input
-                          id={`kw-${cat.id}`}
-                          type="text"
-                          maxLength={300}
-                          value={draftKeywords[cat.id] ?? ''}
-                          onChange={(e) =>
-                            setDraftKeywords((prev) => ({ ...prev, [cat.id]: e.target.value }))
-                          }
-                          className="w-full min-h-[44px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                        />
-                      </div>
-                    ))}
+          {rawText.trim() && (
+            <>
+              {/* Summary badges & Revolut running balance */}
+              <div className="rounded-2xl bg-[#F6F8F8] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {plan.counts.newExpenses > 0 && (
+                    <span className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-700 font-semibold">
+                      {plan.counts.newExpenses} gasto{plan.counts.newExpenses === 1 ? '' : 's'} nuevo{plan.counts.newExpenses === 1 ? '' : 's'}
+                    </span>
+                  )}
+                  {plan.counts.newContributions > 0 && (
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[#15803D] dark:text-[#4ADE80] font-semibold">
+                      +{plan.counts.newContributions} aportaci{plan.counts.newContributions === 1 ? 'ón' : 'ones'}
+                    </span>
+                  )}
+                  {plan.counts.confirmScheduled > 0 && (
+                    <span className="px-2.5 py-1 rounded-lg bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4] font-semibold">
+                      {plan.counts.confirmScheduled} recibo{plan.counts.confirmScheduled === 1 ? '' : 's'} a confirmar
+                    </span>
+                  )}
+                  {plan.counts.transfers > 0 && (
+                    <span className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/40 text-sky-800 dark:text-sky-300 font-semibold">
+                      {plan.counts.transfers} traspaso{plan.counts.transfers === 1 ? '' : 's'}
+                    </span>
+                  )}
+                  {plan.counts.alreadyInNido > 0 && (
+                    <span className="px-2.5 py-1 rounded-lg bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium">
+                      {plan.counts.alreadyInNido} ya en Nido (omitidos)
+                    </span>
+                  )}
+                  {plan.counts.pendingBank > 0 && (
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 font-medium">
+                      {plan.counts.pendingBank} pendiente{plan.counts.pendingBank === 1 ? '' : 's'} en banco
+                    </span>
+                  )}
                 </div>
-                <div className="flex flex-wrap justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDraftKeywords(resolveKeywordsMap(DEFAULT_CSV_KEYWORDS, customCategories))
-                    }
-                    className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
-                  >
-                    Restaurar por defecto
-                  </button>
-                  <button
-                    type="button"
-                    disabled={savingKeywords}
-                    onClick={() => void handleSaveKeywords()}
-                    className="min-h-[44px] px-4 rounded-xl bg-[#0E5A64] text-white text-xs font-semibold disabled:opacity-50"
-                  >
-                    {savingKeywords ? 'Guardando...' : 'Guardar reglas en el hogar'}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
 
-          {/* Preview Rows */}
-          {parsedRows.length > 0 && (
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-bold">
-                  Vista previa ({parsedRows.length} filas · {selectedCount} seleccionadas para importar)
-                </p>
-                {loadingHistory && (
-                  <span className="text-[11px] text-slate-500">Comprobando duplicados...</span>
+                {/* Latest Revolut balance snapshots */}
+                {Object.values(plan.latestBalances).length > 0 && (
+                  <div className="flex flex-wrap gap-3 text-xs text-slate-600 dark:text-slate-300 pt-1 border-t border-slate-200/70 dark:border-slate-800">
+                    {Object.values(plan.latestBalances).map((snap) =>
+                      snap ? (
+                        <span key={snap.account} className="tabular-nums">
+                          Saldo en extracto ({snap.productLabel} · {formatDateES(snap.dateISO)}):{' '}
+                          <strong className="font-mono-num text-[#0F1F24] dark:text-[#F0F5F6]">
+                            {formatEUR(snap.balance)}
+                          </strong>
+                        </span>
+                      ) : null
+                    )}
+                  </div>
                 )}
               </div>
 
+              {/* Filter bar: View filter + Product filter + Advanced toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
+                  {(
+                    [
+                      {
+                        id: 'pending_apply' as const,
+                        label: `Nuevos (${plan.counts.newExpenses + plan.counts.newContributions + plan.counts.newWithdrawals + plan.counts.confirmScheduled + plan.counts.transfers})`,
+                      },
+                      { id: 'already_in_nido' as const, label: `Ya en Nido (${plan.counts.alreadyInNido})` },
+                      { id: 'all' as const, label: `Todos (${plan.counts.total})` },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setViewFilter(tab.id)}
+                      className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                        viewFilter === tab.id
+                          ? 'bg-white dark:bg-[#132025] text-[#0E5A64] dark:text-[#5EEAD4] shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {plan.products.length > 1 && (
+                    <select
+                      aria-label="Filtrar subcuenta"
+                      value={productFilter}
+                      onChange={(e) => setProductFilter(e.target.value)}
+                      className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                    >
+                      <option value="ALL">Todas las subcuentas</option>
+                      {plan.products.map((prod) => (
+                        <option key={prod} value={prod}>
+                          {prod}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setKeywordsOpen((v) => !v)}
+                    className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    <Settings2 className="w-3.5 h-3.5" />
+                    <span>Palabras clave</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setAdvancedOpen((v) => !v)}
+                    className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    <span>Columnas</span>
+                    {advancedOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              </div>
+
+              {/* Optional advanced column mapping */}
+              {advancedOpen && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 p-3.5 grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+                  <div>
+                    <label className="block font-semibold mb-1">Separador</label>
+                    <select
+                      value={delimiterOverride ?? plan.delimiter}
+                      onChange={(e) => setDelimiterOverride(e.target.value as CsvDelimiter)}
+                      className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    >
+                      <option value=",">Coma (,)</option>
+                      <option value=";">Punto y coma (;)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Pagado por (gastos)</label>
+                    <select
+                      value={defaultPaidBy}
+                      onChange={(e) => setDefaultPaidBy(e.target.value)}
+                      className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    >
+                      <option value={COMMON_ACCOUNT_ID}>Cuenta común</option>
+                      {memberA && <option value={memberA.uid}>{nameA}</option>}
+                      {hasPartner && memberB && <option value={memberB.uid}>{nameB}</option>}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Columna Fecha</label>
+                    <select
+                      value={plan.mapping.dateIndex}
+                      onChange={(e) =>
+                        setMappingOverride((prev) => ({ ...prev, dateIndex: Number(e.target.value) }))
+                      }
+                      className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    >
+                      {plan.headers.map((h, i) => (
+                        <option key={i} value={i}>{h}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Columna Concepto</label>
+                    <select
+                      value={plan.mapping.conceptIndex}
+                      onChange={(e) =>
+                        setMappingOverride((prev) => ({ ...prev, conceptIndex: Number(e.target.value) }))
+                      }
+                      className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    >
+                      {plan.headers.map((h, i) => (
+                        <option key={i} value={i}>{h}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Columna Importe</label>
+                    <select
+                      value={plan.mapping.amountIndex}
+                      onChange={(e) =>
+                        setMappingOverride((prev) => ({ ...prev, amountIndex: Number(e.target.value) }))
+                      }
+                      className="w-full min-h-[38px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    >
+                      {plan.headers.map((h, i) => (
+                        <option key={i} value={i}>{h}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <label className="col-span-2 sm:col-span-5 inline-flex items-center gap-2 pt-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={hasHeader}
+                      onChange={(e) => setHasHeader(e.target.checked)}
+                      className="w-4 h-4 accent-[#0E5A64]"
+                    />
+                    <span>La primera fila contiene cabeceras</span>
+                  </label>
+                </div>
+              )}
+
+              {/* Optional editable keywords panel */}
+              {keywordsOpen && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold">Palabras clave por categoría (separadas por coma)</p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraftKeywords(resolveKeywordsMap(DEFAULT_CSV_KEYWORDS, customCategories))
+                      }
+                      className="text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:underline"
+                    >
+                      Restaurar defecto
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-56 overflow-y-auto pr-1">
+                    {categoryRegistry.activeCategories
+                      .filter((c) => c.id !== 'otros')
+                      .map((cat) => (
+                        <div key={cat.id}>
+                          <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-0.5">
+                            {cat.label}
+                          </label>
+                          <input
+                            type="text"
+                            value={draftKeywords[cat.id] ?? ''}
+                            onChange={(e) =>
+                              setDraftKeywords((prev) => ({ ...prev, [cat.id]: e.target.value }))
+                            }
+                            className="w-full min-h-[36px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                          />
+                        </div>
+                      ))}
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setKeywordsOpen(false)}
+                      className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                    >
+                      Cerrar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingKeywords}
+                      onClick={() => void handleSaveKeywords()}
+                      className="min-h-[38px] px-4 rounded-lg bg-[#0E5A64] text-white text-xs font-semibold disabled:opacity-50"
+                    >
+                      {savingKeywords ? 'Guardando...' : 'Guardar palabras clave'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Quick keyword learning banner */}
               {keywordPrompt && (
-                <form
-                  onSubmit={handleConfirmQuickKeyword}
-                  className="rounded-2xl border border-[#0E5A64]/35 bg-[#0E5A64]/6 dark:bg-[#2AA1AE]/10 p-3.5 space-y-2.5"
-                >
-                  <p className="text-xs font-bold text-[#0F1F24] dark:text-[#F0F5F6]">
-                    Recordar palabra clave para «{categoryRegistry.getLabel(keywordPrompt.targetCategory)}»
-                  </p>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                    Revisa o acorta el término antes de guardarlo en las reglas del hogar (evita fechas o referencias variables):
-                  </p>
-                  <div className="flex flex-col sm:flex-row gap-2">
+                <div className="rounded-xl bg-[#0E5A64]/10 border border-[#0E5A64]/30 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-[#0E5A64] dark:text-[#5EEAD4]">
+                      ¿Recordar este comercio para «{categoryRegistry.getLabel(keywordPrompt.targetCategory)}»?
+                    </span>
                     <input
                       type="text"
-                      aria-label="Palabra clave a recordar"
-                      maxLength={40}
                       value={keywordPrompt.keyword}
                       onChange={(e) =>
-                        setKeywordPrompt((prev) =>
-                          prev ? { ...prev, keyword: e.target.value } : null
-                        )
+                        setKeywordPrompt((prev) => (prev ? { ...prev, keyword: e.target.value } : null))
                       }
-                      placeholder="Ej. mercadona, endesa..."
-                      className="flex-1 min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
+                      className="min-h-[34px] px-2 rounded-lg border border-[#0E5A64]/40 bg-white dark:bg-slate-900 text-xs font-mono"
                     />
-                    <div className="flex items-center gap-2">
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={savingQuickKeyword}
+                      onClick={() => void handleConfirmQuickKeyword()}
+                      className="min-h-[34px] px-3 rounded-lg bg-[#0E5A64] text-white font-semibold disabled:opacity-50"
+                    >
+                      {savingQuickKeyword ? 'Guardando...' : 'Sí, recordar'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setKeywordPrompt(null)}
+                      className="min-h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold"
+                    >
+                      No
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Rows list */}
+              {visibleRows.length === 0 ? (
+                <div className="rounded-2xl bg-[#F6F8F8] dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 p-6 text-center space-y-1.5">
+                  <CheckCircle2 className="w-7 h-7 text-[#15803D] dark:text-[#4ADE80] mx-auto" />
+                  <p className="text-sm font-bold text-[#0F1F24] dark:text-[#F0F5F6]">
+                    {viewFilter === 'pending_apply'
+                      ? '¡Todo al día! No hay movimientos nuevos por importar.'
+                      : 'No hay filas en este filtro.'}
+                  </p>
+                  {viewFilter === 'pending_apply' && plan.counts.alreadyInNido > 0 && (
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Se han detectado {plan.counts.alreadyInNido} movimientos que ya estaban registrados en Nido y se han omitido para evitar duplicados.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {/* Bulk toggle */}
+                  <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 px-1">
+                    <span>
+                      Mostrando {visibleRows.length} fila{visibleRows.length === 1 ? '' : 's'}
+                    </span>
+                    <div className="flex items-center gap-3">
                       <button
-                        type="submit"
-                        disabled={savingQuickKeyword}
-                        className="min-h-[44px] px-4 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs font-semibold disabled:opacity-50"
+                        type="button"
+                        onClick={() => handleToggleAllVisible(true)}
+                        className="font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:underline"
                       >
-                        {savingQuickKeyword ? 'Guardando...' : 'Guardar regla'}
+                        Marcar visibles
                       </button>
                       <button
                         type="button"
-                        onClick={() => setKeywordPrompt(null)}
-                        className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                        onClick={() => handleToggleAllVisible(false)}
+                        className="font-semibold text-slate-500 hover:underline"
                       >
-                        Cancelar
+                        Desmarcar
                       </button>
                     </div>
                   </div>
-                </form>
-              )}
 
-              <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-2xl">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                      <th className="py-2.5 px-3">Importar</th>
-                      <th className="py-2.5 px-2">Fecha</th>
-                      <th className="py-2.5 px-2">Concepto</th>
-                      <th className="py-2.5 px-2 text-right">Importe</th>
-                      <th className="py-2.5 px-2">Categoría</th>
-                      <th className="py-2.5 px-3 text-center">Privado</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {parsedRows.map((row, idx) => {
-                      const status = isRowDisabled(idx);
-                      const checked = getRowSelected(idx);
-                      const cat = getRowCategory(idx);
-                      const priv = getRowPrivate(idx);
+                  <div className="space-y-2">
+                    {visibleRows.map((row) => {
+                      const dis = isRowDisabled(row);
+                      const checked = getRowSelected(row);
+                      const contributor = getRowContributor(row);
+                      const isPositive = (row.signedAmount ?? 0) > 0;
+
                       return (
-                        <tr
+                        <div
                           key={row.rowIndex}
-                          className={status.disabled ? 'opacity-50 bg-slate-50/50 dark:bg-slate-900/30' : undefined}
+                          className={`rounded-xl border p-3 transition-colors space-y-2 ${
+                            dis.disabled
+                              ? 'border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 opacity-65'
+                              : checked
+                                ? 'border-[#0E5A64]/40 bg-white dark:bg-[#132025]'
+                                : 'border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/30'
+                          }`}
                         >
-                          <td className="py-2 px-3">
+                          <div className="flex items-start gap-2.5">
                             <input
                               type="checkbox"
-                              aria-label={`Importar fila ${idx + 1}`}
-                              disabled={status.disabled}
+                              aria-label={`Seleccionar ${row.concept}`}
+                              disabled={dis.disabled}
                               checked={checked}
                               onChange={(e) =>
                                 setRowOverrides((prev) => ({
                                   ...prev,
-                                  [idx]: { ...prev[idx], selected: e.target.checked },
+                                  [row.rowIndex]: {
+                                    ...prev[row.rowIndex],
+                                    selected: e.target.checked,
+                                  },
                                 }))
                               }
-                              className="w-4 h-4 accent-[#0E5A64]"
+                              className="mt-1 w-4 h-4 accent-[#0E5A64] shrink-0"
                             />
-                          </td>
-                          <td className="py-2 px-2 whitespace-nowrap">
-                            {row.dateISO ? formatDateES(row.dateISO) : row.rawDate || '—'}
-                          </td>
-                          <td className="py-2 px-2 min-w-[170px]">
-                            <p className="font-semibold truncate max-w-[230px]">
-                              {row.concept || row.rawConcept || '—'}
-                            </p>
-                            <div className="flex flex-wrap gap-1 mt-0.5">
-                              {status.reason && (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-semibold">
-                                  {status.reason}
+
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="text-sm font-semibold text-[#0F1F24] dark:text-[#F0F5F6] truncate">
+                                    {row.concept || 'Sin concepto'}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    {row.dateISO ? formatDateES(row.dateISO) : row.rawDate}
+                                    {row.rawProduct ? ` · ${row.rawProduct}` : ''}
+                                    {row.feeAmount > 0 ? ` · incluye comisión ${formatEUR(row.feeAmount)}` : ''}
+                                  </p>
+                                </div>
+                                <span
+                                  className={`font-mono-num text-sm font-bold tabular-nums shrink-0 ${
+                                    isPositive
+                                      ? 'text-[#15803D] dark:text-[#4ADE80]'
+                                      : 'text-[#0F1F24] dark:text-[#F0F5F6]'
+                                  }`}
+                                >
+                                  {isPositive ? '+' : '−'}
+                                  {formatEUR(row.absAmount)}
                                 </span>
-                              )}
-                              {row.isDuplicate && !status.disabled && (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
-                                  <AlertTriangle className="w-2.5 h-2.5" />
-                                  <span>Posible duplicado</span>
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="py-2 px-2 text-right font-mono-num font-bold whitespace-nowrap">
-                            {row.signedAmount !== null
-                              ? `${row.isIncome ? '+' : '-'}${formatEUR(row.absAmount)}`
-                              : row.rawAmount || '—'}
-                          </td>
-                          <td className="py-2 px-2">
-                            <div className="flex flex-col gap-1 items-start">
-                              <select
-                                aria-label={`Categoría fila ${idx + 1}`}
-                                disabled={status.disabled}
-                                value={cat}
-                                onChange={(e) => {
-                                  const nextCat = e.target.value as ExpenseCategory;
-                                  setRowOverrides((prev) => ({
-                                    ...prev,
-                                    [idx]: {
-                                      ...prev[idx],
-                                      category: nextCat,
-                                    },
-                                  }));
-                                  if (nextCat === row.suggestedCategory || nextCat === 'otros') {
-                                    if (keywordPrompt?.rowIndex === idx) setKeywordPrompt(null);
-                                  }
-                                }}
-                                className="min-h-[44px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                              >
-                                {(categoryRegistry.activeCategories.some((c) => c.id === cat)
-                                  ? categoryRegistry.activeCategories
-                                  : [...categoryRegistry.activeCategories, categoryRegistry.getMeta(cat)]
-                                ).map((c) => (
-                                  <option key={c.id} value={c.id}>
-                                    {c.archived ? `${c.label} (Archivada)` : c.label}
-                                  </option>
-                                ))}
-                              </select>
-                              {!status.disabled &&
-                                cat !== 'otros' &&
-                                cat !== row.suggestedCategory && (
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                {renderActionBadge(row)}
+                                {row.statusDetail && (
+                                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    {row.statusDetail}
+                                  </span>
+                                )}
+                                {dis.reason && row.status === 'new' && (
+                                  <span className="text-[11px] text-amber-700 dark:text-amber-300 font-medium">
+                                    · {dis.reason}
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* Inline controls for selected/active rows */}
+                              {!dis.disabled && row.action === 'expense' && (
+                                <div className="flex flex-wrap items-center gap-2 pt-1">
+                                  <select
+                                    aria-label={`Categoría para ${row.concept}`}
+                                    value={getRowCategory(row)}
+                                    onChange={(e) =>
+                                      handleCategoryChange(row, e.target.value as ExpenseCategory)
+                                    }
+                                    className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                                  >
+                                    {categoryRegistry.activeCategories.map((cat) => (
+                                      <option key={cat.id} value={cat.id}>
+                                        {cat.label}
+                                      </option>
+                                    ))}
+                                  </select>
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      setKeywordPrompt({
-                                        rowIndex: idx,
-                                        keyword:
-                                          suggestKeywordTokenFromDescription(row.concept) ||
-                                          row.concept.toLowerCase().slice(0, 30).trim(),
-                                        targetCategory: cat,
-                                      })
+                                      setRowOverrides((prev) => ({
+                                        ...prev,
+                                        [row.rowIndex]: {
+                                          ...prev[row.rowIndex],
+                                          isPrivate: !getRowPrivate(row),
+                                        },
+                                      }))
                                     }
-                                    className="min-h-[44px] px-2 text-[11px] font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:underline text-left"
+                                    className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 transition-colors ${
+                                      getRowPrivate(row)
+                                        ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300'
+                                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                                    }`}
                                   >
-                                    Recordar palabra clave
+                                    <Lock className="w-3 h-3" />
+                                    <span>{getRowPrivate(row) ? 'Privado' : 'Compartido'}</span>
                                   </button>
-                                )}
+                                </div>
+                              )}
+
+                              {/* Inline contributor selector for incoming contributions */}
+                              {!dis.disabled && row.action === 'contribution' && (
+                                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                    Aporta:
+                                  </span>
+                                  {memberA && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleSelectContributorForRow(row, 'member', memberA.uid)
+                                      }
+                                      className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold transition-colors ${
+                                        contributor.origin === 'member' &&
+                                        contributor.uid === memberA.uid
+                                          ? 'border-[#0E5A64] bg-[#0E5A64] text-white'
+                                          : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                                      }`}
+                                    >
+                                      {nameA}
+                                    </button>
+                                  )}
+                                  {hasPartner && memberB && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleSelectContributorForRow(row, 'member', memberB.uid)
+                                      }
+                                      className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold transition-colors ${
+                                        contributor.origin === 'member' &&
+                                        contributor.uid === memberB.uid
+                                          ? 'border-[#0E5A64] bg-[#0E5A64] text-white'
+                                          : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                                      }`}
+                                    >
+                                      {nameB}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSelectContributorForRow(row, 'other', '')}
+                                    className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold transition-colors ${
+                                      contributor.origin === 'other'
+                                        ? 'border-[#0E5A64] bg-[#0E5A64] text-white'
+                                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                                    }`}
+                                  >
+                                    Otros
+                                  </button>
+                                  {row.detectedContributor.cardSuffix && (
+                                    <span className="text-[11px] text-slate-400">
+                                      (se recordará tarjeta {row.detectedContributor.cardSuffix})
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                             </div>
-                          </td>
-                          <td className="py-2 px-3 text-center">
-                            <label className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center gap-1 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                aria-label={`Marcar fila ${idx + 1} como privada`}
-                                disabled={status.disabled}
-                                checked={priv}
-                                onChange={(e) =>
-                                  setRowOverrides((prev) => ({
-                                    ...prev,
-                                    [idx]: { ...prev[idx], isPrivate: e.target.checked },
-                                  }))
-                                }
-                                className="w-4 h-4 accent-[#0E5A64]"
-                              />
-                              <Lock className="w-3 h-3 text-slate-600 dark:text-slate-400" />
-                            </label>
-                          </td>
-                        </tr>
+                          </div>
+                        </div>
                       );
                     })}
-                  </tbody>
-                </table>
-              </div>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {error && (
+            <div
+              role="alert"
+              className="rounded-xl bg-[#B42318]/10 border border-[#B42318]/30 text-[#B42318] dark:text-[#FCA5A5] p-3 text-xs font-medium flex items-start gap-2"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
             </div>
           )}
         </div>
 
-        <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium"
-          >
-            Cancelar
-          </button>
-          <button
-            type="button"
-            disabled={importing || selectedCount === 0}
-            onClick={() => void handleImport()}
-            className="min-h-[44px] px-5 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] disabled:opacity-40 text-white text-sm font-semibold"
-          >
-            {importing ? 'Importando...' : `Importar ${selectedCount} gastos`}
-          </button>
+        {/* Sticky footer */}
+        <div className="px-5 py-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom,0px))] border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-[#132025] flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            {selectedRows.length > 0
+              ? `${selectedRows.length} movimiento${selectedRows.length === 1 ? '' : 's'} listo${selectedRows.length === 1 ? '' : 's'} para sincronizar`
+              : 'Sube un extracto CSV o selecciona filas nuevas'}
+          </span>
+          <div className="flex items-center gap-2 ml-auto">
+            <button
+              type="button"
+              disabled={importing}
+              onClick={onClose}
+              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              disabled={importing || selectedRows.length === 0}
+              onClick={() => void handleApplySelected()}
+              className="min-h-[44px] px-5 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] disabled:opacity-50 text-white text-sm font-bold transition-colors"
+            >
+              {importing
+                ? 'Sincronizando...'
+                : `Aplicar ${selectedRows.length} movimiento${selectedRows.length === 1 ? '' : 's'}`}
+            </button>
+          </div>
         </div>
       </div>
     </div>

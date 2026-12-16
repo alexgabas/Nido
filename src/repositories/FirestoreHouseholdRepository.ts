@@ -2360,6 +2360,101 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
     }
   }
 
+  async transferBetweenAccounts(
+    householdId: string,
+    input: {
+      fromAccount: AccountMovementAccount;
+      toAccount: AccountMovementAccount;
+      amount: number;
+      date: string;
+      note?: string;
+    },
+    actor: UserProfileInput
+  ): Promise<{ withdrawalId: string; depositId: string }> {
+    if (input.fromAccount === input.toAccount) {
+      throw new Error('La cuenta de origen y la de destino deben ser distintas.');
+    }
+    const cleanAmount = roundCents(Number(input.amount));
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      throw new Error('Introduce un importe válido mayor que 0 €.');
+    }
+    if (!isValidLocalDateISO(input.date)) {
+      throw new Error('Selecciona una fecha válida.');
+    }
+    const monthKey = input.date.slice(0, 7);
+    const withdrawalId = generateAccountMovementId();
+    const depositId = generateAccountMovementId();
+    const fromLabel = input.fromAccount === COMMON_ACCOUNT_ID ? 'Cuenta común' : 'Cuenta de ahorro';
+    const toLabel = input.toAccount === COMMON_ACCOUNT_ID ? 'Cuenta común' : 'Cuenta de ahorro';
+    const userNote = clampStr(input.note ?? '', 160);
+    const outNote = clampStr(
+      userNote ? `Traspaso a ${toLabel} · ${userNote}` : `Traspaso a ${toLabel}`,
+      MAX_LENGTHS.movementNote
+    );
+    const inNote = clampStr(
+      userNote ? `Traspaso desde ${fromLabel} · ${userNote}` : `Traspaso desde ${fromLabel}`,
+      MAX_LENGTHS.movementNote
+    );
+
+    const outRef = doc(db, 'households', householdId, 'accountMovements', withdrawalId);
+    const inRef = doc(db, 'households', householdId, 'accountMovements', depositId);
+    const closureRef = doc(db, 'households', householdId, 'monthClosures', monthKey);
+    const path = `households/${householdId}/accountMovements/${withdrawalId}`;
+
+    try {
+      return await runTransaction(db, async (trx) => {
+        const closureSnap = await trx.get(closureRef);
+        if (closureSnap.exists()) {
+          throw new Error(
+            'El mes de la fecha elegida está cerrado. Reábrelo en Avanzado o elige una fecha en un mes abierto.'
+          );
+        }
+        trx.set(outRef, {
+          account: input.fromAccount,
+          kind: 'retirada',
+          amount: cleanAmount,
+          date: input.date,
+          monthKey,
+          contributorUid: actor.uid,
+          recordedByUid: actor.uid,
+          note: outNote,
+          createdAt: serverTimestamp(),
+        });
+        trx.set(inRef, {
+          account: input.toAccount,
+          kind: 'aportacion',
+          amount: cleanAmount,
+          date: input.date,
+          monthKey,
+          contributorOrigin: 'other',
+          contributorUid: '',
+          recordedByUid: actor.uid,
+          note: inNote,
+          createdAt: serverTimestamp(),
+        });
+        const actRef = doc(collection(db, 'households', householdId, 'activity'));
+        trx.set(actRef, {
+          uid: actor.uid,
+          actorName: clampStr(actor.displayName || 'Usuario', MAX_LENGTHS.displayName) || 'Usuario',
+          action: 'create',
+          entity: input.toAccount === COMMON_ACCOUNT_ID ? 'cuenta_comun' : 'cuenta_ahorro',
+          entityId: clampStr(depositId, 128),
+          summary: clampStr(
+            `Traspaso ${fromLabel} → ${toLabel} (${cleanAmount} €)`,
+            MAX_LENGTHS.activitySummary
+          ),
+          timestamp: serverTimestamp(),
+        });
+        return { withdrawalId, depositId };
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('mes de la fecha elegida está cerrado')) {
+        throw error;
+      }
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
   async updateAccountMovement(
     householdId: string,
     id: string,

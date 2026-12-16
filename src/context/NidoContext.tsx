@@ -55,6 +55,7 @@ import {
   signOutCrossPlatform,
   toUserFriendlyErrorMessage,
 } from '../services/firebase';
+import { syncNativeScheduledNotifications } from '../services/nativeNotifications';
 import type {
   AccountMovement,
   AccountMovementAccount,
@@ -1559,6 +1560,12 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
         todayISO,
       });
     }
+    void syncNativeScheduledNotifications({
+      settings,
+      recurring,
+      recentTransactions: txSource,
+      todayISO,
+    });
   }, [
     householdId,
     viewerUid,

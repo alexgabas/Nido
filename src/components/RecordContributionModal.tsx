@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowDownCircle,
+  ArrowLeftRight,
   ArrowUpCircle,
   CheckCircle2,
   Info,
@@ -92,6 +93,8 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
 
   const [destination, setDestination] = useState<AccountMovementAccount>(COMMON_ACCOUNT_ID);
   const [kind, setKind] = useState<AccountMovementKind>('aportacion');
+  const [transferMode, setTransferMode] = useState<boolean>(false);
+  const [transferFrom, setTransferFrom] = useState<AccountMovementAccount>(COMMON_ACCOUNT_ID);
   const [contributorOrigin, setContributorOrigin] = useState<AccountMovementOrigin>('member');
   const [contributorUid, setContributorUid] = useState<string>(currentUid);
   const [date, setDate] = useState<string>(todayISO);
@@ -174,6 +177,8 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
 
     setDestination(initDest);
     setKind(initKind);
+    setTransferMode(false);
+    setTransferFrom(initDest === 'ahorro' ? COMMON_ACCOUNT_ID : 'ahorro');
     setContributorOrigin('member');
     setContributorUid(initContributor);
     setDate(initDate);
@@ -430,6 +435,7 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
     if (
       !open ||
       isEditing ||
+      transferMode ||
       kind !== 'aportacion' ||
       loadingForecast ||
       loadedMonthKey !== targetMonthKey
@@ -622,6 +628,26 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
             : `Aportación actualizada (${formatEUR(validAmount)}) en ${destinationLabel}`
         );
         onClose();
+      } else if (transferMode) {
+        const transferTo: AccountMovementAccount =
+          transferFrom === COMMON_ACCOUNT_ID ? 'ahorro' : COMMON_ACCOUNT_ID;
+        await repo.transferBetweenAccounts(
+          householdId,
+          {
+            fromAccount: transferFrom,
+            toAccount: transferTo,
+            amount: validAmount,
+            date,
+            note: note.trim(),
+          },
+          currentUserProfile
+        );
+        const dirLabel =
+          transferFrom === COMMON_ACCOUNT_ID
+            ? 'Cuenta común → Cuenta de ahorro'
+            : 'Cuenta de ahorro → Cuenta común';
+        showToast(`Traspaso de ${formatEUR(validAmount)} (${dirLabel}) registrado`);
+        onClose();
       } else {
         await repo.addAccountMovement(
           householdId,
@@ -691,6 +717,8 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
             >
               {isEditing ? (
                 <Pencil className="w-5 h-5" />
+              ) : transferMode ? (
+                <ArrowLeftRight className="w-5 h-5" />
               ) : isWithdrawal ? (
                 <ArrowDownCircle className="w-5 h-5" />
               ) : (
@@ -701,16 +729,20 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
               <h2 id="contribution-modal-title" className="font-display text-lg font-bold leading-tight">
                 {isEditing
                   ? 'Editar aportación'
-                  : isWithdrawal
-                    ? 'Registrar retirada · Ahorro'
-                    : 'Registrar aportación'}
+                  : transferMode
+                    ? 'Traspasar entre cuentas'
+                    : isWithdrawal
+                      ? 'Registrar retirada · Ahorro'
+                      : 'Registrar aportación'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {isEditing
                   ? 'Corrige el registro conservando su autoría original.'
-                  : isWithdrawal
-                    ? 'Anota dinero retirado de la Cuenta de ahorro.'
-                    : 'Anota una transferencia ya realizada en tu banco.'}
+                  : transferMode
+                    ? 'Mueve saldo entre Cuenta común y Cuenta de ahorro en un solo paso.'
+                    : isWithdrawal
+                      ? 'Anota dinero retirado de la Cuenta de ahorro.'
+                      : 'Anota una transferencia ya realizada en tu banco.'}
               </p>
             </div>
           </div>
@@ -725,9 +757,84 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
           </button>
         </div>
 
+        {/* Toggle Aportación / Traspaso entre cuentas */}
+        {!isEditing && !isWithdrawal && (
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => {
+                setTransferMode(false);
+                setErrorMsg(null);
+              }}
+              className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors ${
+                !transferMode
+                  ? 'bg-white dark:bg-[#132025] text-[#0E5A64] dark:text-[#5EEAD4] shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Aportación
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTransferMode(true);
+                setAmountInput('');
+                setUserEditedAmount(true);
+                setErrorMsg(null);
+              }}
+              className={`min-h-[38px] rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                transferMode
+                  ? 'bg-white dark:bg-[#132025] text-[#0E5A64] dark:text-[#5EEAD4] shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>Traspaso entre cuentas</span>
+            </button>
+          </div>
+        )}
+
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
+          {/* Transfer direction selector */}
+          {transferMode && (
+            <div className="space-y-1.5">
+              <span className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                Dirección del traspaso
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTransferFrom(COMMON_ACCOUNT_ID)}
+                  className={`min-h-[48px] px-3 py-2 rounded-xl border text-left flex items-center justify-between gap-2 text-xs font-bold transition-colors ${
+                    transferFrom === COMMON_ACCOUNT_ID
+                      ? 'border-[#0E5A64] bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4]'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <span>Cuenta común → Ahorro</span>
+                  <PiggyBank className="w-4 h-4 shrink-0" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTransferFrom('ahorro')}
+                  className={`min-h-[48px] px-3 py-2 rounded-xl border text-left flex items-center justify-between gap-2 text-xs font-bold transition-colors ${
+                    transferFrom === 'ahorro'
+                      ? 'border-[#0E5A64] bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4]'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <span>Ahorro → Cuenta común</span>
+                  <Landmark className="w-4 h-4 shrink-0" />
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Anota automáticamente la salida en la cuenta origen y la entrada en la cuenta destino sin alterar vuestras cuotas mensuales.
+              </p>
+            </div>
+          )}
+
           {/* Destination selector */}
-          {!isWithdrawal && (
+          {!isWithdrawal && !transferMode && (
             <div className="space-y-1.5">
               <span className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
                 Cuenta destino
@@ -766,6 +873,7 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
           )}
 
           {/* Contributor */}
+          {!transferMode && (
           <div className="space-y-1.5">
             <span className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
               {isWithdrawal ? 'Quién retira' : 'Quién aporta'}
@@ -849,6 +957,7 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
               </div>
             )}
           </div>
+          )}
 
           {/* Amount + Date */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -876,6 +985,7 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
                 className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-num text-xl font-bold tabular-nums"
               />
               {!isWithdrawal &&
+                !transferMode &&
                 !isOtherOrigin &&
                 userEditedAmount &&
                 suggestion.suggestedAmount !== null &&
@@ -911,7 +1021,7 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
           </div>
 
           {/* Concise suggestion line */}
-          {!isWithdrawal && (
+          {!isWithdrawal && !transferMode && (
             <p
               data-testid="contribution-suggestion-box"
               className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 rounded-xl px-3 py-2 flex items-start gap-2"
@@ -944,11 +1054,13 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
                 resetIdForEditedForm();
               }}
               placeholder={
-                isWithdrawal
-                  ? 'Ej. Reparación coche o gasto puntual'
-                  : isOtherOrigin
-                    ? 'Ej. Regalo familiar o devolución'
-                    : 'Ej. Transferencia nómina'
+                transferMode
+                  ? 'Ej. Ahorro mensual hacia Depósito Revolut'
+                  : isWithdrawal
+                    ? 'Ej. Reparación coche o gasto puntual'
+                    : isOtherOrigin
+                      ? 'Ej. Regalo familiar o devolución'
+                      : 'Ej. Transferencia nómina'
               }
               className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
             />
@@ -1025,9 +1137,11 @@ export const RecordContributionModal: React.FC<RecordContributionModalProps> = (
                 ? 'Guardando...'
                 : isEditing
                   ? `Guardar cambios${validAmount !== null ? ` · ${formatEUR(validAmount)}` : ''}`
-                  : isWithdrawal
-                    ? `Guardar retirada${validAmount !== null ? ` · ${formatEUR(validAmount)}` : ''}`
-                    : `Guardar aportación${validAmount !== null ? ` · ${formatEUR(validAmount)}` : ''}`}
+                  : transferMode
+                    ? `Registrar traspaso${validAmount !== null ? ` · ${formatEUR(validAmount)}` : ''}`
+                    : isWithdrawal
+                      ? `Guardar retirada${validAmount !== null ? ` · ${formatEUR(validAmount)}` : ''}`
+                      : `Guardar aportación${validAmount !== null ? ` · ${formatEUR(validAmount)}` : ''}`}
             </button>
           </div>
         </form>

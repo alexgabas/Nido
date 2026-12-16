@@ -68,7 +68,13 @@ import {
 import { SPLIT_PRESETS } from '../domain/presets';
 import { HouseholdSwitchConfirmationRequiredError } from '../repositories/HouseholdRepository';
 import { formatFirestoreFailureForUser, toUserFriendlyErrorMessage } from '../services/firebase';
+import {
+  cancelAllNativeScheduledNotifications,
+  checkNativeNotificationPermission,
+  requestNativeNotificationPermission,
+} from '../services/nativeNotifications';
 import { loadAndExportNidoPDF } from '../services/pdfExportLoader';
+import { isNativePlatform } from '../services/platform';
 import type {
   HouseholdIncomeConfig,
   HouseholdSettings,
@@ -372,9 +378,34 @@ export const AjustesView: React.FC = () => {
     if (!noticeStorageKey) return;
     if (noticeSettings.enabled) {
       updateNoticeSettings({ enabled: false });
+      if (isNativePlatform()) {
+        await cancelAllNativeScheduledNotifications();
+      }
       showToast('Recordatorios locales desactivados');
       return;
     }
+
+    if (isNativePlatform()) {
+      const currentNative = await checkNativeNotificationPermission();
+      if (currentNative === 'denied') {
+        setNotifPermission('denied');
+        showToast('Permiso de notificaciones bloqueado en los ajustes del móvil');
+        return;
+      }
+      const finalNative =
+        currentNative === 'granted'
+          ? 'granted'
+          : await requestNativeNotificationPermission();
+      setNotifPermission(finalNative === 'prompt' ? 'default' : finalNative);
+      if (finalNative === 'granted') {
+        updateNoticeSettings({ enabled: true, lastNotifiedDate: '' });
+        showToast('Avisos nativos activados (funcionan con la app cerrada)');
+      } else {
+        showToast('No se concedió permiso para mostrar notificaciones');
+      }
+      return;
+    }
+
     const currentPerm = getBrowserNotificationPermission();
     setNotifPermission(currentPerm);
     if (currentPerm === 'unsupported') {
@@ -631,55 +662,6 @@ export const AjustesView: React.FC = () => {
                 </span>
               </div>
             ))}
-          </div>
-
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                  {mudanzaCompleted ? (
-                    <Archive className="w-3.5 h-3.5 text-[#0E5A64] dark:text-[#5EEAD4]" />
-                  ) : (
-                    <Package className="w-3.5 h-3.5 text-[#0E5A64] dark:text-[#5EEAD4]" />
-                  )}
-                  <span>Etapa de mudanza</span>
-                </p>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  {mudanzaCompleted
-                    ? `Terminada${mudanzaCompletedDateLabel ? ` el ${mudanzaCompletedDateLabel}` : ''}. Su histórico sigue disponible.`
-                    : 'Activa en Inicio. Cuando os instaléis podéis pasarla a histórico sin borrar nada.'}
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setActiveTab('mudanza')}
-                className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
-              >
-                <span>{mudanzaCompleted ? 'Abrir histórico de mudanza' : 'Abrir mudanza'}</span>
-              </button>
-              {mudanzaCompleted ? (
-                <button
-                  type="button"
-                  disabled={togglingMudanzaStage}
-                  onClick={() => void handleSetMudanzaStage(false)}
-                  className="min-h-[44px] px-3.5 rounded-xl border border-[#0E5A64]/40 text-[#0E5A64] dark:text-[#5EEAD4] text-xs font-semibold hover:bg-[#0E5A64]/5 inline-flex items-center gap-1.5 disabled:opacity-50"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>{togglingMudanzaStage ? 'Reabriendo...' : 'Reabrir mudanza'}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={togglingMudanzaStage}
-                  onClick={() => setCompleteMudanzaConfirmOpen(true)}
-                  className="min-h-[44px] px-3.5 rounded-xl border border-[#0E5A64]/40 text-[#0E5A64] dark:text-[#5EEAD4] text-xs font-semibold hover:bg-[#0E5A64]/5 inline-flex items-center gap-1.5 disabled:opacity-50"
-                >
-                  <span>Dar por terminada la mudanza</span>
-                </button>
-              )}
-            </div>
           </div>
 
           {seedPending && (

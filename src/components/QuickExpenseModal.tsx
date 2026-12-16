@@ -236,6 +236,18 @@ export const QuickExpenseModal: React.FC<QuickExpenseModalProps> = ({
     viewerIsMemberA,
   ]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, saving, onClose]);
+
   if (!open) return null;
 
   const targetDate = date || todayISO;
