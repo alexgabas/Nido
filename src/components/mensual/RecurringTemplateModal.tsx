@@ -2,10 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { AlertCircle, Trash2 } from 'lucide-react';
 import { useNido } from '../../context/NidoContext';
 import {
+  computeSalarySplitInfo,
+  formatSplitPair,
+  resolveExpenseSplit,
+  sanitizeRecurringSplitRule,
+} from '../../domain/expenseSplitRules';
+import {
   computeRecurringHistoricalAverage,
   formatEUR,
-  inferSplitChoice,
-  resolveSplitPctForChoice,
 } from '../../domain/finance';
 import { FREQUENCY_LABELS } from '../../domain/presets';
 import { isValidMonthKey } from '../../domain/recurrence';
@@ -16,9 +20,11 @@ import {
   type HouseholdMember,
   type RecurrenceFrequency,
   type RecurringExpense,
-  type SplitPresetChoice,
+  type RecurringSplitRule,
   type Transaction,
 } from '../../types/nido';
+
+type TemplateSplitSelection = RecurringSplitRule | 'legacy_override';
 
 interface RecurringTemplateModalProps {
   open: boolean;
@@ -45,13 +51,12 @@ export const RecurringTemplateModal: React.FC<RecurringTemplateModalProps> = ({
   transactions = [],
   memberA,
   memberB,
-  viewerIsMemberA,
   effectiveSplitPctA,
   onSave,
   onDeleteRequest,
   onClose,
 }) => {
-  const { categoryRegistry } = useNido();
+  const { household, categoryRegistry } = useNido();
   const [concept, setConcept] = useState('');
   const [category, setCategory] = useState<ExpenseCategory>('alquiler');
   const [amount, setAmount] = useState('');
@@ -59,8 +64,8 @@ export const RecurringTemplateModal: React.FC<RecurringTemplateModalProps> = ({
   const [day, setDay] = useState('1');
   const [startMonth, setStartMonth] = useState('');
   const [paidBy, setPaidBy] = useState<string>(COMMON_ACCOUNT_ID);
-  const [splitChoice, setSplitChoice] = useState<SplitPresetChoice>('segun_reparto');
-  const [customSplitA, setCustomSplitA] = useState('50');
+  const [splitSelection, setSplitSelection] = useState<TemplateSplitSelection>('category');
+  const [legacySplitOverride, setLegacySplitOverride] = useState<number | null>(null);
   const [active, setActive] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -80,21 +85,20 @@ export const RecurringTemplateModal: React.FC<RecurringTemplateModalProps> = ({
       setStartMonth('');
     }
     setPaidBy(editingRec?.paidByDefault ?? COMMON_ACCOUNT_ID);
-    if (editingRec && editingRec.splitOverride !== null && editingRec.splitOverride !== undefined) {
-      const inferred = inferSplitChoice(
-        editingRec.splitOverride,
-        viewerIsMemberA,
-        effectiveSplitPctA
-      );
-      setSplitChoice(inferred);
-      setCustomSplitA(String(editingRec.splitOverride));
+    if (
+      editingRec &&
+      typeof editingRec.splitOverride === 'number' &&
+      Number.isFinite(editingRec.splitOverride)
+    ) {
+      setLegacySplitOverride(editingRec.splitOverride);
+      setSplitSelection('legacy_override');
     } else {
-      setSplitChoice('segun_reparto');
-      setCustomSplitA(String(effectiveSplitPctA));
+      setLegacySplitOverride(null);
+      setSplitSelection(sanitizeRecurringSplitRule(editingRec?.splitRule) ?? 'category');
     }
     setActive(activateOnOpen ? true : editingRec ? editingRec.active : true);
     setError(null);
-  }, [open, editingRec, activateOnOpen, selectedMonthKey, viewerIsMemberA, effectiveSplitPctA]);
+  }, [open, editingRec, activateOnOpen, selectedMonthKey]);
 
   if (!open) return null;
 
@@ -108,6 +112,29 @@ export const RecurringTemplateModal: React.FC<RecurringTemplateModalProps> = ({
   const selectableCategories = categoryRegistry.activeCategories.some((c) => c.id === category)
     ? categoryRegistry.activeCategories
     : [...categoryRegistry.activeCategories, categoryRegistry.getMeta(category)];
+
+  const salaryInfo = computeSalarySplitInfo(household?.settings, household?.incomeConfig);
+  const categoryResolved = resolveExpenseSplit({
+    categoryId: category,
+    expenseSplitRules: household?.expenseSplitRules,
+    settings: household?.settings,
+    incomeConfig: household?.incomeConfig,
+    fallbackHouseholdSplitPctA: effectiveSplitPctA,
+  });
+  const effectivePreview = resolveExpenseSplit({
+    categoryId: category,
+    recurring:
+      splitSelection === 'legacy_override' && legacySplitOverride !== null
+        ? { splitOverride: legacySplitOverride, splitRule: null }
+        : {
+            splitOverride: null,
+            splitRule: splitSelection === 'legacy_override' ? 'category' : splitSelection,
+          },
+    expenseSplitRules: household?.expenseSplitRules,
+    settings: household?.settings,
+    incomeConfig: household?.incomeConfig,
+    fallbackHouseholdSplitPctA: effectiveSplitPctA,
+  });
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -141,15 +168,14 @@ export const RecurringTemplateModal: React.FC<RecurringTemplateModalProps> = ({
       return;
     }
 
-    const splitOverride =
-      paidBy === COMMON_ACCOUNT_ID || splitChoice === 'segun_reparto'
-        ? null
-        : resolveSplitPctForChoice(
-            splitChoice,
-            viewerIsMemberA,
-            effectiveSplitPctA,
-            Number(customSplitA.replace(',', '.')) || effectiveSplitPctA
-          );
+    const keepLegacyOverride =
+      splitSelection === 'legacy_override' && legacySplitOverride !== null;
+    const splitOverride = keepLegacyOverride ? legacySplitOverride : null;
+    const splitRule: RecurringSplitRule | null = keepLegacyOverride
+      ? null
+      : splitSelection === 'legacy_override'
+        ? 'category'
+        : splitSelection;
 
     setSaving(true);
     setError(null);
@@ -163,6 +189,7 @@ export const RecurringTemplateModal: React.FC<RecurringTemplateModalProps> = ({
         dayOfMonth: parsedDay,
         startMonth: cleanStartMonth,
         splitOverride,
+        splitRule,
         paidByDefault: paidBy,
         active,
       });
@@ -338,53 +365,55 @@ export const RecurringTemplateModal: React.FC<RecurringTemplateModalProps> = ({
               {memberB && <option value={memberB.uid}>{shortNameB}</option>}
             </select>
           </div>
-          {paidBy === COMMON_ACCOUNT_ID ? (
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Al pagarse desde Cuenta común se asume como gasto conjunto del hogar sin deuda entre miembros.
-            </p>
-          ) : (
-            <div className="space-y-2">
-              <label htmlFor="rec-split-choice" className="block text-xs font-medium">
-                Reparto de este gasto fijo
-              </label>
-              <select
-                id="rec-split-choice"
-                value={splitChoice}
-                onChange={(e) => setSplitChoice(e.target.value as SplitPresetChoice)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
-              >
-                <option value="segun_reparto">
-                  Según reparto del hogar ({effectiveSplitPctA}% /{' '}
-                  {Math.round((100 - effectiveSplitPctA) * 10) / 10}%)
+          <div className="space-y-1.5">
+            <label htmlFor="rec-split-choice" className="block text-xs font-medium">
+              Regla de reparto de esta plantilla
+            </label>
+            <select
+              id="rec-split-choice"
+              data-testid="rec-split-rule-select"
+              value={splitSelection}
+              onChange={(e) => setSplitSelection(e.target.value as TemplateSplitSelection)}
+              className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+            >
+              <option value="category">
+                Según la categoría ({categoryResolved.shortLabel})
+              </option>
+              <option value="equal">A medias (50/50)</option>
+              <option value="income">
+                Según salarios (
+                {salaryInfo.hasValidSalaries && salaryInfo.pctA !== null
+                  ? formatSplitPair(salaryInfo.pctA)
+                  : 'sin ingresos configurados'}
+                )
+              </option>
+              {legacySplitOverride !== null && (
+                <option value="legacy_override">
+                  Reparto personalizado existente ({formatSplitPair(legacySplitOverride)})
                 </option>
-                <option value="a_medias">A medias (50% / 50%)</option>
-                <option value="solo_yo">
-                  Lo asumo yo ({viewerIsMemberA ? shortNameA : shortNameB} · 100%)
-                </option>
-                <option value="solo_pareja">
-                  Lo asume {viewerIsMemberA ? shortNameB : shortNameA} (100%)
-                </option>
-                <option value="personalizado">Personalizado</option>
-              </select>
-              {splitChoice === 'personalizado' && (
-                <div className="flex items-center gap-2">
-                  <label htmlFor="rec-custom-split" className="text-xs text-slate-600 dark:text-slate-300">
-                    % para {shortNameA}:
-                  </label>
-                  <input
-                    id="rec-custom-split"
-                    type="number"
-                    min={0}
-                    max={100}
-                    step={0.5}
-                    value={customSplitA}
-                    onChange={(e) => setCustomSplitA(e.target.value)}
-                    className="w-24 min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-right"
-                  />
-                </div>
               )}
-            </div>
-          )}
+            </select>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {paidBy === COMMON_ACCOUNT_ID
+                ? `Define cuánto aporta cada persona a la Cuenta común por este recibo (${shortNameA} ${effectivePreview.splitPctA}% · ${shortNameB} ${effectivePreview.splitPctB}%).`
+                : `Reparto efectivo: ${shortNameA} ${effectivePreview.splitPctA}% · ${shortNameB} ${effectivePreview.splitPctB}%.`}
+              {editingRec
+                ? ' Los recibos ya registrados conservan su reparto.'
+                : ''}
+            </p>
+            {effectivePreview.missingSalaryData && (
+              <p
+                role="alert"
+                className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/35 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5"
+              >
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>
+                  Esta regla usa «Según salarios», pero aún no hay ingresos netos guardados en
+                  Ajustes → Ingresos y reparto.
+                </span>
+              </p>
+            )}
+          </div>
           <label className="flex items-center gap-2 text-sm pt-1">
             <input
               type="checkbox"

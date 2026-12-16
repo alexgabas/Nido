@@ -33,6 +33,12 @@ import {
   sanitizePlannedCommonCategories,
 } from '../domain/monthlyPlanning';
 import {
+  generateAccountMovementId,
+  isValidAccountMovementId,
+  sanitizeAccountOpeningBalance,
+  sanitizeAccountSameDayPolicy,
+} from '../domain/accountBalances';
+import {
   buildCategoryBudgetDocId,
   canSafelyDeleteCustomCategory,
   CATEGORY_SELECTOR_PREFS_VERSION,
@@ -48,6 +54,7 @@ import {
   buildShoppingCatalogId,
   normalizeShoppingSection,
   normalizeShoppingSourceType,
+  normalizeShoppingText,
   normalizeShoppingUnit,
 } from '../domain/shoppingCatalog';
 import {
@@ -65,6 +72,10 @@ import {
   sanitizeHabitualSavingsPlan,
   sanitizeSavingsPlanAllocations,
 } from '../domain/savingsPlan';
+import {
+  sanitizeHouseholdExpenseSplitRules,
+  sanitizeRecurringSplitRule,
+} from '../domain/expenseSplitRules';
 import { sanitizeHouseholdIncomeConfig } from '../domain/incomeProfile';
 import {
   DEFAULT_CHECKLIST_CATALUNYA,
@@ -77,7 +88,13 @@ import {
   RECURRING_CATALOG_SEED_VERSION,
   type RecurringCatalogPreset,
 } from '../domain/presets';
-import { db, handleFirestoreError, OperationType } from '../services/firebase';
+import {
+  classifyCheckoutFirestoreError,
+  db,
+  handleFirestoreError,
+  OperationType,
+  toUserFriendlyErrorMessage,
+} from '../services/firebase';
 import {
   buildCheckoutExpenseId,
   isShoppingItemSafeForCrossDeviceCleanup,
@@ -94,6 +111,11 @@ import {
 import {
   COMMON_ACCOUNT_ID,
   MAX_LENGTHS,
+  type AccountMovement,
+  type AccountMovementAccount,
+  type AccountMovementKind,
+  type AccountMovementOrigin,
+  type AccountSameDayPolicy,
   type ActivityAction,
   type ActivityEntry,
   type CategoryBudgetLimit,
@@ -135,6 +157,8 @@ import {
   type BankCsvImportItem,
   type HouseholdRepository,
   type JoinHouseholdOptions,
+  type ShoppingBulkImportCommitInput,
+  type ShoppingBulkImportCommitResult,
   type Unsubscribe,
   type UserProfileInput,
 } from './HouseholdRepository';
@@ -225,6 +249,18 @@ function mapHousehold(id: string, d: DocumentData): Household {
       : d.commonAccountManualBalance !== undefined
         ? sanitizeCommonAccountManualBalance(d.commonAccountManualBalance)
         : undefined;
+  const commonAccountOpeningBalance =
+    d.commonAccountOpeningBalance === null
+      ? null
+      : d.commonAccountOpeningBalance !== undefined
+        ? sanitizeAccountOpeningBalance(d.commonAccountOpeningBalance)
+        : undefined;
+  const savingsAccountOpeningBalance =
+    d.savingsAccountOpeningBalance === null
+      ? null
+      : d.savingsAccountOpeningBalance !== undefined
+        ? sanitizeAccountOpeningBalance(d.savingsAccountOpeningBalance)
+        : undefined;
   const incomeConfig =
     d.incomeConfig === null
       ? null
@@ -233,6 +269,12 @@ function mapHousehold(id: string, d: DocumentData): Household {
             incomeA: Number(d.settings?.incomeA ?? 0),
             incomeB: Number(d.settings?.incomeB ?? 0),
           })
+        : undefined;
+  const expenseSplitRules =
+    d.expenseSplitRules === null
+      ? null
+      : d.expenseSplitRules !== undefined
+        ? sanitizeHouseholdExpenseSplitRules(d.expenseSplitRules)
         : undefined;
   const habitualSavingsPlan =
     d.habitualSavingsPlan === null
@@ -254,11 +296,14 @@ function mapHousehold(id: string, d: DocumentData): Household {
       currency: 'EUR',
     },
     ...(incomeConfig !== undefined ? { incomeConfig } : {}),
+    ...(expenseSplitRules !== undefined ? { expenseSplitRules } : {}),
     ...(habitualSavingsPlan !== undefined ? { habitualSavingsPlan } : {}),
     ...(csvKeywords ? { csvKeywords } : {}),
     ...(categoryColors ? { categoryColors } : {}),
     ...(commonAccountPlannedCategories !== undefined ? { commonAccountPlannedCategories } : {}),
     ...(commonAccountManualBalance !== undefined ? { commonAccountManualBalance } : {}),
+    ...(commonAccountOpeningBalance !== undefined ? { commonAccountOpeningBalance } : {}),
+    ...(savingsAccountOpeningBalance !== undefined ? { savingsAccountOpeningBalance } : {}),
     ...(typeof d.mudanzaCompleted === 'boolean' ? { mudanzaCompleted: d.mudanzaCompleted } : {}),
     ...(typeof d.mudanzaCompletedAt === 'string'
       ? { mudanzaCompletedAt: d.mudanzaCompletedAt }
@@ -341,6 +386,7 @@ function mapFurniture(id: string, d: DocumentData): FurnitureItem {
 function mapRecurring(id: string, d: DocumentData): RecurringExpense {
   const startMonth = isValidMonthKey(d.startMonth) ? d.startMonth : undefined;
   const skippedMonths = sanitizeSkippedMonths(d.skippedMonths);
+  const splitRule = sanitizeRecurringSplitRule(d.splitRule);
   return {
     id,
     concept: String(d.concept ?? ''),
@@ -350,6 +396,7 @@ function mapRecurring(id: string, d: DocumentData): RecurringExpense {
     dayOfMonth: Number(d.dayOfMonth ?? 1),
     ...(startMonth ? { startMonth } : {}),
     ...(skippedMonths.length > 0 ? { skippedMonths } : {}),
+    ...(splitRule ? { splitRule } : {}),
     splitOverride:
       d.splitOverride === null || d.splitOverride === undefined
         ? null
@@ -377,6 +424,7 @@ function mapTransaction(id: string, d: DocumentData): Transaction {
     isPrivate: Boolean(d.isPrivate),
     createdBy: String(d.createdBy ?? ''),
     notes: String(d.notes ?? ''),
+    ...(typeof d.chargeConfirmed === 'boolean' ? { chargeConfirmed: d.chargeConfirmed } : {}),
     createdAt: tsToIso(d.createdAt),
     updatedAt: tsToIso(d.updatedAt),
   };
@@ -406,6 +454,32 @@ function mapGoalMovement(id: string, d: DocumentData): GoalMovement {
     date: String(d.date ?? ''),
     note: String(d.note ?? ''),
     createdAt: tsToIso(d.createdAt),
+  };
+}
+
+function mapAccountMovement(id: string, d: DocumentData): AccountMovement {
+  const dateStr = String(d.date ?? '');
+  const monthKey =
+    typeof d.monthKey === 'string' && isValidMonthKey(d.monthKey)
+      ? d.monthKey
+      : dateStr.slice(0, 7);
+  const isOther = d.contributorOrigin === 'other';
+  return {
+    id,
+    account: d.account === 'ahorro' ? 'ahorro' : COMMON_ACCOUNT_ID,
+    kind: d.kind === 'retirada' ? 'retirada' : 'aportacion',
+    amount: roundCents(Math.max(0, Number(d.amount ?? 0))),
+    date: dateStr,
+    monthKey,
+    ...(isOther ? { contributorOrigin: 'other' as const } : {}),
+    contributorUid: isOther ? '' : String(d.contributorUid ?? ''),
+    recordedByUid: String(d.recordedByUid ?? (isOther ? '' : d.contributorUid ?? '')),
+    note: String(d.note ?? ''),
+    createdAt: tsToIso(d.createdAt),
+    ...(typeof d.updatedByUid === 'string' && d.updatedByUid.trim()
+      ? { updatedByUid: d.updatedByUid.trim() }
+      : {}),
+    ...(d.updatedAt ? { updatedAt: tsToIso(d.updatedAt) } : {}),
   };
 }
 
@@ -454,7 +528,12 @@ function mapShoppingItem(id: string, d: DocumentData): ShoppingItem {
     ...(sourceType ? { sourceType } : {}),
     addedBy: String(d.addedBy ?? ''),
     createdAt: tsToIso(d.createdAt),
-    updatedAt: tsToIso(d.updatedAt),
+    updatedAt:
+      d.updatedAt instanceof Timestamp
+        ? d.updatedAt.toDate().toISOString()
+        : typeof d.updatedAt === 'string'
+          ? d.updatedAt
+          : '',
   };
 }
 
@@ -1405,6 +1484,24 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
     }
   }
 
+  async fetchSharedTransactions(householdId: string): Promise<Transaction[]> {
+    const path = `households/${householdId}/transactions`;
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'households', householdId, 'transactions'),
+          where('isPrivate', '==', false)
+        )
+      );
+      return snap.docs
+        .map((d) => mapTransaction(d.id, d.data()))
+        .filter((t) => !t.isPrivate)
+        .sort((a, b) => b.date.localeCompare(a.date));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  }
+
   subscribeBudget(
     householdId: string,
     monthKey: string,
@@ -1492,6 +1589,16 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
     );
   }
 
+  async fetchGoals(householdId: string): Promise<SavingsGoal[]> {
+    const path = `households/${householdId}/goals`;
+    try {
+      const snap = await getDocs(collection(db, 'households', householdId, 'goals'));
+      return snap.docs.map((d) => mapGoal(d.id, d.data()));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  }
+
   subscribeGoalMovements(
     householdId: string,
     onData: (m: GoalMovement[]) => void,
@@ -1505,6 +1612,46 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
           snap.docs
             .map((d) => mapGoalMovement(d.id, d.data()))
             .sort((a, b) => b.date.localeCompare(a.date))
+        ),
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.LIST, path);
+        } catch (wrapped) {
+          onError(wrapped as Error);
+        }
+      }
+    );
+  }
+
+  async fetchGoalMovements(householdId: string): Promise<GoalMovement[]> {
+    const path = `households/${householdId}/goalMovements`;
+    try {
+      const snap = await getDocs(collection(db, 'households', householdId, 'goalMovements'));
+      return snap.docs
+        .map((d) => mapGoalMovement(d.id, d.data()))
+        .sort((a, b) => b.date.localeCompare(a.date));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  }
+
+  subscribeAccountMovements(
+    householdId: string,
+    onData: (movements: AccountMovement[]) => void,
+    onError: (e: Error) => void
+  ): Unsubscribe {
+    const path = `households/${householdId}/accountMovements`;
+    return onSnapshot(
+      collection(db, 'households', householdId, 'accountMovements'),
+      { includeMetadataChanges: true },
+      (snap) =>
+        onData(
+          snap.docs
+            .map((d) => {
+              const mapped = mapAccountMovement(d.id, d.data());
+              return d.metadata.hasPendingWrites ? { ...mapped, pendingSync: true } : mapped;
+            })
+            .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt))
         ),
       (err) => {
         try {
@@ -1538,6 +1685,17 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
         }
       }
     );
+  }
+
+  async fetchSavingsPlan(householdId: string, monthKey: string): Promise<MonthlySavingsPlan | null> {
+    const path = `households/${householdId}/savingsPlans/${monthKey}`;
+    try {
+      const snap = await getDoc(doc(db, 'households', householdId, 'savingsPlans', monthKey));
+      if (!snap.exists()) return null;
+      return mapSavingsPlan(snap.id, snap.data());
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, path);
+    }
   }
 
   subscribeShopping(
@@ -1842,6 +2000,57 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
     }
   }
 
+  async updateExpenseSplitRules(
+    householdId: string,
+    rules: {
+      defaultRule: 'equal' | 'income';
+      byCategory: Record<string, 'equal' | 'income'>;
+    } | null,
+    actor: UserProfileInput
+  ): Promise<void> {
+    const path = `households/${householdId}`;
+    const now = new Date().toISOString();
+    let payloadValue: ReturnType<typeof sanitizeHouseholdExpenseSplitRules> = null;
+    if (rules !== null) {
+      payloadValue = sanitizeHouseholdExpenseSplitRules({
+        defaultRule: rules.defaultRule,
+        byCategory: rules.byCategory,
+        updatedBy: actor.uid,
+        updatedAt: now,
+      });
+      if (!payloadValue) {
+        throw new Error('Reglas de reparto de gastos no válidas.');
+      }
+    }
+    const exceptionsCount = payloadValue ? Object.keys(payloadValue.byCategory).length : 0;
+    const generalLabel =
+      payloadValue?.defaultRule === 'income' ? 'según salarios' : 'a medias (50/50)';
+    const activitySummary = !payloadValue
+      ? 'Restableció las reglas de reparto de gastos'
+      : exceptionsCount > 0
+        ? `Actualizó reglas de reparto de gastos (general ${generalLabel}, ${exceptionsCount} ${exceptionsCount === 1 ? 'excepción' : 'excepciones'})`
+        : `Actualizó reglas de reparto de gastos (general ${generalLabel})`;
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'households', householdId), {
+        expenseSplitRules: payloadValue,
+        updatedAt: serverTimestamp(),
+      });
+      this.addActivityToBatch(
+        batch,
+        householdId,
+        actor,
+        payloadValue ? 'update' : 'delete',
+        'reparto_gastos',
+        householdId,
+        activitySummary
+      );
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+
   async saveHabitualSavingsPlan(
     householdId: string,
     plan: { monthlyAmount: number; priorityGoalIds: string[] } | null,
@@ -1970,6 +2179,331 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
       });
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+
+  async saveCommonAccountOpeningBalance(
+    householdId: string,
+    balance: {
+      amount: number;
+      referenceDate: string;
+      sameDayPolicy: AccountSameDayPolicy;
+    } | null,
+    actor: UserProfileInput
+  ): Promise<void> {
+    const path = `households/${householdId}`;
+    const payload =
+      balance === null
+        ? null
+        : {
+            amount: roundCents(Math.max(0, Number(balance.amount) || 0)),
+            referenceDate: isValidLocalDateISO(balance.referenceDate)
+              ? balance.referenceDate
+              : getTodayLocalISO(),
+            sameDayPolicy: sanitizeAccountSameDayPolicy(balance.sameDayPolicy),
+            configuredBy: actor.uid,
+            configuredAt: new Date().toISOString(),
+          };
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'households', householdId), {
+        commonAccountOpeningBalance: payload,
+        updatedAt: serverTimestamp(),
+      });
+      this.addActivityToBatch(
+        batch,
+        householdId,
+        actor,
+        'update',
+        'cuenta_comun',
+        householdId,
+        payload === null
+          ? 'Restableció el saldo inicial de Cuenta común'
+          : `Configuró el saldo inicial de Cuenta común (${payload.amount} €)`
+      );
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+
+  async saveSavingsAccountOpeningBalance(
+    householdId: string,
+    balance: {
+      amount: number;
+      referenceDate: string;
+      sameDayPolicy: AccountSameDayPolicy;
+    } | null,
+    actor: UserProfileInput
+  ): Promise<void> {
+    const path = `households/${householdId}`;
+    const payload =
+      balance === null
+        ? null
+        : {
+            amount: roundCents(Math.max(0, Number(balance.amount) || 0)),
+            referenceDate: isValidLocalDateISO(balance.referenceDate)
+              ? balance.referenceDate
+              : getTodayLocalISO(),
+            sameDayPolicy: sanitizeAccountSameDayPolicy(balance.sameDayPolicy),
+            configuredBy: actor.uid,
+            configuredAt: new Date().toISOString(),
+          };
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'households', householdId), {
+        savingsAccountOpeningBalance: payload,
+        updatedAt: serverTimestamp(),
+      });
+      this.addActivityToBatch(
+        batch,
+        householdId,
+        actor,
+        'update',
+        'cuenta_ahorro',
+        householdId,
+        payload === null
+          ? 'Desactivó la Cuenta de ahorro unificada'
+          : `Configuró el saldo inicial de Cuenta de ahorro (${payload.amount} €)`
+      );
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+
+  async addAccountMovement(
+    householdId: string,
+    input: {
+      id?: string;
+      account: AccountMovementAccount;
+      kind: AccountMovementKind;
+      amount: number;
+      date: string;
+      contributorOrigin?: AccountMovementOrigin;
+      contributorUid: string;
+      note?: string;
+    },
+    actor: UserProfileInput
+  ): Promise<{ id: string; alreadyExisted: boolean }> {
+    const cleanAmount = roundCents(Number(input.amount));
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      throw new Error('Introduce un importe válido mayor que 0 €.');
+    }
+    if (!isValidLocalDateISO(input.date)) {
+      throw new Error('Selecciona una fecha válida.');
+    }
+    const origin: AccountMovementOrigin = input.contributorOrigin === 'other' ? 'other' : 'member';
+    if (origin === 'other' && input.kind !== 'aportacion') {
+      throw new Error('Una retirada debe asociarse a un miembro del hogar.');
+    }
+    const monthKey = input.date.slice(0, 7);
+    const movId =
+      input.id && isValidAccountMovementId(input.id)
+        ? input.id
+        : generateAccountMovementId();
+    const cleanNote = clampStr(input.note ?? '', MAX_LENGTHS.movementNote);
+    const movRef = doc(db, 'households', householdId, 'accountMovements', movId);
+    const closureRef = doc(db, 'households', householdId, 'monthClosures', monthKey);
+    const path = `households/${householdId}/accountMovements/${movId}`;
+
+    try {
+      return await runTransaction(db, async (trx) => {
+        const [existingSnap, closureSnap] = await Promise.all([
+          trx.get(movRef),
+          trx.get(closureRef),
+        ]);
+        if (existingSnap.exists()) {
+          return { id: movId, alreadyExisted: true };
+        }
+        if (closureSnap.exists()) {
+          throw new Error(
+            'El mes de la fecha elegida está cerrado. Reábrelo en Avanzado o elige una fecha en un mes abierto.'
+          );
+        }
+        trx.set(movRef, {
+          account: input.account,
+          kind: input.kind,
+          amount: cleanAmount,
+          date: input.date,
+          monthKey,
+          ...(origin === 'other' ? { contributorOrigin: 'other' } : {}),
+          contributorUid: origin === 'other' ? '' : input.contributorUid,
+          recordedByUid: actor.uid,
+          note: cleanNote,
+          createdAt: serverTimestamp(),
+        });
+        const actRef = doc(collection(db, 'households', householdId, 'activity'));
+        const accLabel = input.account === COMMON_ACCOUNT_ID ? 'Cuenta común' : 'Cuenta de ahorro';
+        const actionLabel =
+          origin === 'other'
+            ? 'Ingreso de otros en'
+            : input.kind === 'aportacion'
+              ? 'Aportación a'
+              : 'Retirada de';
+        trx.set(actRef, {
+          uid: actor.uid,
+          actorName: clampStr(actor.displayName || 'Usuario', MAX_LENGTHS.displayName) || 'Usuario',
+          action: 'create',
+          entity: input.account === COMMON_ACCOUNT_ID ? 'cuenta_comun' : 'cuenta_ahorro',
+          entityId: clampStr(movId, 128),
+          summary: clampStr(`${actionLabel} ${accLabel} (${cleanAmount} €)`, MAX_LENGTHS.activitySummary),
+          timestamp: serverTimestamp(),
+        });
+        return { id: movId, alreadyExisted: false };
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('mes de la fecha elegida está cerrado')) {
+        throw error;
+      }
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
+  async updateAccountMovement(
+    householdId: string,
+    id: string,
+    input: {
+      account: AccountMovementAccount;
+      amount: number;
+      date: string;
+      contributorOrigin?: AccountMovementOrigin;
+      contributorUid: string;
+      note?: string;
+    },
+    actor: UserProfileInput
+  ): Promise<void> {
+    if (!isValidAccountMovementId(id)) {
+      throw new Error('Identificador de aportación no válido.');
+    }
+    const cleanAmount = roundCents(Number(input.amount));
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      throw new Error('Introduce un importe válido mayor que 0 €.');
+    }
+    if (!isValidLocalDateISO(input.date)) {
+      throw new Error('Selecciona una fecha válida.');
+    }
+    const origin: AccountMovementOrigin = input.contributorOrigin === 'other' ? 'other' : 'member';
+    if (origin === 'member' && !input.contributorUid) {
+      throw new Error('Selecciona la persona que realiza la aportación.');
+    }
+    const nextMonthKey = input.date.slice(0, 7);
+    const cleanNote = clampStr(input.note ?? '', MAX_LENGTHS.movementNote);
+    const movRef = doc(db, 'households', householdId, 'accountMovements', id);
+    const path = `households/${householdId}/accountMovements/${id}`;
+
+    try {
+      await runTransaction(db, async (trx) => {
+        const movSnap = await trx.get(movRef);
+        if (!movSnap.exists()) {
+          throw new Error('No se encontró la aportación que intentas corregir.');
+        }
+        const existing = mapAccountMovement(movSnap.id, movSnap.data());
+        if (existing.kind !== 'aportacion') {
+          throw new Error('Solo se pueden editar aportaciones.');
+        }
+
+        const oldClosureRef = doc(db, 'households', householdId, 'monthClosures', existing.monthKey);
+        const newClosureRef =
+          nextMonthKey !== existing.monthKey
+            ? doc(db, 'households', householdId, 'monthClosures', nextMonthKey)
+            : null;
+
+        const [oldClosureSnap, newClosureSnap] = await Promise.all([
+          trx.get(oldClosureRef),
+          newClosureRef ? trx.get(newClosureRef) : Promise.resolve(null),
+        ]);
+
+        if (oldClosureSnap.exists()) {
+          throw new Error(
+            'El mes original de esta aportación está cerrado. Reábrelo en Avanzado si necesitas corregirla.'
+          );
+        }
+        if (newClosureSnap?.exists()) {
+          throw new Error(
+            'El mes de la nueva fecha está cerrado. Reábrelo en Avanzado o elige una fecha en un mes abierto.'
+          );
+        }
+
+        // Conserva kind, recordedByUid y createdAt originales intactos
+        trx.update(movRef, {
+          account: input.account,
+          amount: cleanAmount,
+          date: input.date,
+          monthKey: nextMonthKey,
+          contributorOrigin: origin,
+          contributorUid: origin === 'other' ? '' : input.contributorUid,
+          note: cleanNote,
+          updatedByUid: actor.uid,
+          updatedAt: serverTimestamp(),
+        });
+
+        const actRef = doc(collection(db, 'households', householdId, 'activity'));
+        const accLabel = input.account === COMMON_ACCOUNT_ID ? 'Cuenta común' : 'Cuenta de ahorro';
+        trx.set(actRef, {
+          uid: actor.uid,
+          actorName: clampStr(actor.displayName || 'Usuario', MAX_LENGTHS.displayName) || 'Usuario',
+          action: 'update',
+          entity: input.account === COMMON_ACCOUNT_ID ? 'cuenta_comun' : 'cuenta_ahorro',
+          entityId: clampStr(id, 128),
+          summary: clampStr(
+            `Corrigió aportación en ${accLabel} (${cleanAmount} €)`,
+            MAX_LENGTHS.activitySummary
+          ),
+          timestamp: serverTimestamp(),
+        });
+      });
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.message.includes('mes original de esta aportación está cerrado') ||
+          error.message.includes('mes de la nueva fecha está cerrado') ||
+          error.message.includes('No se encontró la aportación') ||
+          error.message.includes('Solo se pueden editar aportaciones'))
+      ) {
+        throw error;
+      }
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+
+  async deleteAccountMovement(
+    householdId: string,
+    id: string,
+    actor: UserProfileInput
+  ): Promise<void> {
+    const movRef = doc(db, 'households', householdId, 'accountMovements', id);
+    const path = `households/${householdId}/accountMovements/${id}`;
+    try {
+      await runTransaction(db, async (trx) => {
+        const movSnap = await trx.get(movRef);
+        if (!movSnap.exists()) return;
+        const mov = mapAccountMovement(movSnap.id, movSnap.data());
+        const closureRef = doc(db, 'households', householdId, 'monthClosures', mov.monthKey);
+        const closureSnap = await trx.get(closureRef);
+        if (closureSnap.exists()) {
+          throw new Error(
+            'El mes de este movimiento está cerrado. Reábrelo en Avanzado si necesitas eliminarlo.'
+          );
+        }
+        trx.delete(movRef);
+        const actRef = doc(collection(db, 'households', householdId, 'activity'));
+        const accLabel = mov.account === COMMON_ACCOUNT_ID ? 'Cuenta común' : 'Cuenta de ahorro';
+        trx.set(actRef, {
+          uid: actor.uid,
+          actorName: clampStr(actor.displayName || 'Usuario', MAX_LENGTHS.displayName) || 'Usuario',
+          action: 'delete',
+          entity: mov.account === COMMON_ACCOUNT_ID ? 'cuenta_comun' : 'cuenta_ahorro',
+          entityId: clampStr(id, 128),
+          summary: clampStr(`Eliminó movimiento de ${accLabel} (${mov.amount} €)`, MAX_LENGTHS.activitySummary),
+          timestamp: serverTimestamp(),
+        });
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('mes de este movimiento está cerrado')) {
+        throw error;
+      }
+      handleFirestoreError(error, OperationType.DELETE, path);
     }
   }
 
@@ -2604,6 +3138,7 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
     const id = rec.id || doc(collection(db, 'households', householdId, 'recurring')).id;
     const path = `households/${householdId}/recurring/${id}`;
     const concept = clampStr(rec.concept, MAX_LENGTHS.concept);
+    const cleanSplitRule = sanitizeRecurringSplitRule(rec.splitRule);
     const payload = {
       concept,
       category: rec.category,
@@ -2611,6 +3146,7 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
       frequency: rec.frequency,
       dayOfMonth: Math.max(1, Math.min(31, Math.round(Number(rec.dayOfMonth) || 1))),
       startMonth: isValidMonthKey(rec.startMonth) ? rec.startMonth : '',
+      splitRule: cleanSplitRule,
       splitOverride:
         rec.splitOverride === null || rec.splitOverride === undefined
           ? null
@@ -2810,7 +3346,8 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
     monthKey: string,
     missing: RecurringExpense[],
     defaultSplitPctA: number,
-    actor: UserProfileInput
+    actor: UserProfileInput,
+    options?: { resolveSplitPct?: (rec: RecurringExpense) => number }
   ): Promise<number> {
     if (missing.length === 0 || !isValidMonthKey(monthKey)) return 0;
 
@@ -2868,17 +3405,19 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
 
           refsAndRecs.forEach(({ rec, ref }, idx) => {
             if (snaps[idx].exists()) return;
-            const splitPctA =
-              rec.splitOverride !== null && rec.splitOverride !== undefined
+            const splitPctA = options?.resolveSplitPct
+              ? clampSplitPct(options.resolveSplitPct(rec), baseSplit)
+              : rec.splitOverride !== null && rec.splitOverride !== undefined
                 ? clampSplitPct(rec.splitOverride, baseSplit)
                 : baseSplit;
+            const paidBy = normalizePayerValue(rec.paidByDefault);
             trx.set(ref, {
               monthKey,
               concept: clampStr(rec.concept, MAX_LENGTHS.concept),
               category: rec.category,
               amount: Math.max(0, Number(rec.amount) || 0),
               date: clampDateForMonth(monthKey, rec.dayOfMonth),
-              paidBy: normalizePayerValue(rec.paidByDefault),
+              paidBy,
               recurringId: rec.id,
               splitPctA,
               isSettlement: false,
@@ -2886,6 +3425,7 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
               isPrivate: false,
               createdBy: actor.uid,
               notes: 'Generado desde plantilla recurrente',
+              ...(paidBy === COMMON_ACCOUNT_ID ? { chargeConfirmed: false } : {}),
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
@@ -2983,6 +3523,59 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
     }
   }
 
+  async confirmTransactionCharge(
+    householdId: string,
+    txId: string,
+    actor: UserProfileInput
+  ): Promise<{ alreadyConfirmed: boolean }> {
+    const txRef = doc(db, 'households', householdId, 'transactions', txId);
+    const path = `households/${householdId}/transactions/${txId}`;
+    try {
+      return await runTransaction(db, async (trx) => {
+        const txSnap = await trx.get(txRef);
+        if (!txSnap.exists()) {
+          return { alreadyConfirmed: true };
+        }
+        const tx = mapTransaction(txSnap.id, txSnap.data());
+        const closureRef = doc(db, 'households', householdId, 'monthClosures', tx.monthKey);
+        const closureSnap = await trx.get(closureRef);
+        if (closureSnap.exists()) {
+          throw new Error(
+            'El mes de este recibo está cerrado. Reábrelo en Avanzado si necesitas confirmar el cargo.'
+          );
+        }
+        if (tx.chargeConfirmed !== false) {
+          return { alreadyConfirmed: true };
+        }
+        trx.update(txRef, {
+          chargeConfirmed: true,
+          updatedAt: serverTimestamp(),
+        });
+        if (!tx.isPrivate) {
+          const actRef = doc(collection(db, 'households', householdId, 'activity'));
+          trx.set(actRef, {
+            uid: actor.uid,
+            actorName: clampStr(actor.displayName || 'Usuario', MAX_LENGTHS.displayName) || 'Usuario',
+            action: 'update',
+            entity: 'gasto',
+            entityId: clampStr(txId, 128),
+            summary: clampStr(
+              `Confirmó el cargo de "${tx.concept}" (${tx.amount} €)`,
+              MAX_LENGTHS.activitySummary
+            ),
+            timestamp: serverTimestamp(),
+          });
+        }
+        return { alreadyConfirmed: false };
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('está cerrado')) {
+        throw error;
+      }
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+
   async restoreTransaction(
     householdId: string,
     tx: Transaction,
@@ -3008,6 +3601,7 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
         isPrivate,
         createdBy: originalCreatedBy,
         notes: clampStr(tx.notes, MAX_LENGTHS.notes),
+        ...(typeof tx.chargeConfirmed === 'boolean' ? { chargeConfirmed: tx.chargeConfirmed } : {}),
         createdAt: isoToFirestoreTimestamp(tx.createdAt),
         updatedAt: serverTimestamp(),
       });
@@ -3799,12 +4393,13 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
       if (error instanceof Error && error.message.includes('mes de la fecha elegida está cerrado')) {
         throw error;
       }
-      handleFirestoreError(
+      const classified = classifyCheckoutFirestoreError(
         error,
-        OperationType.WRITE,
+        'phase1',
         path,
-        'No se pudo confirmar la compra en el servidor. Comprueba tu conexión e inténtalo de nuevo.'
+        typeof navigator !== 'undefined' ? navigator.onLine : undefined
       );
+      handleFirestoreError(error, OperationType.WRITE, path, classified.userMessage);
     }
   }
 
@@ -3888,12 +4483,13 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
         };
       });
     } catch (error) {
-      handleFirestoreError(
+      const classified = classifyCheckoutFirestoreError(
         error,
-        OperationType.WRITE,
+        'cleanup',
         path,
-        'El gasto ya está guardado, pero no se pudo completar este lote de limpieza.'
+        typeof navigator !== 'undefined' ? navigator.onLine : undefined
       );
+      handleFirestoreError(error, OperationType.WRITE, path, classified.userMessage);
     }
   }
 
@@ -3918,6 +4514,7 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
       format?: string;
       section?: ShoppingSection;
       sourceType?: ShoppingSourceType;
+      overwriteText?: boolean;
     },
     actor: UserProfileInput
   ): Promise<string> {
@@ -3951,8 +4548,15 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
         if (snap.exists()) {
           const prev = snap.data();
           const prevCount = Number(prev.usageCount ?? 0);
+          const prevText = typeof prev.text === 'string' ? prev.text.trim() : '';
+          const nextText =
+            !input.overwriteText &&
+            prevText &&
+            normalizeShoppingText(prevText) === normalizeShoppingText(cleanText)
+              ? prevText
+              : cleanText;
           trx.update(ref, {
-            text: cleanText,
+            text: nextText,
             defaultUnit: cleanUnit || normalizeShoppingUnit(typeof prev.defaultUnit === 'string' ? prev.defaultUnit : ''),
             usageCount: Math.min(100000, Math.max(1, Math.round(prevCount) + 1)),
             lastUsedAt: nowIso,
@@ -3992,6 +4596,183 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
+  }
+
+  async deleteShoppingCatalogItem(householdId: string, id: string): Promise<void> {
+    const cleanId = id.trim();
+    if (!cleanId) return;
+    const path = `households/${householdId}/shoppingCatalog/${cleanId}`;
+    try {
+      await deleteDoc(doc(db, 'households', householdId, 'shoppingCatalog', cleanId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+
+  async commitShoppingBulkImport(
+    householdId: string,
+    input: ShoppingBulkImportCommitInput,
+    actor: UserProfileInput
+  ): Promise<ShoppingBulkImportCommitResult> {
+    interface PlannedListWrite {
+      kind: 'create' | 'update';
+      rowIds: string[];
+      catalogKey: string;
+      apply: (batch: ReturnType<typeof writeBatch>) => void;
+    }
+
+    const listWrites: PlannedListWrite[] = [];
+
+    for (const upd of input.toUpdate) {
+      const ref = doc(db, 'households', householdId, 'shopping', upd.id);
+      const cleanText = clampStr(upd.text, MAX_LENGTHS.shoppingText) || 'Producto';
+      const cleanUnit = normalizeShoppingUnit(upd.unit);
+      const cleanCatalogId = upd.catalogId
+        ? clampStr(upd.catalogId, MAX_LENGTHS.shoppingCatalogId)
+        : '';
+      const cleanBrand = upd.brand ? clampStr(upd.brand, MAX_LENGTHS.shoppingBrand) : '';
+      const cleanFormat = upd.format ? clampStr(upd.format, MAX_LENGTHS.shoppingFormat) : '';
+      const optMeta: Record<string, unknown> = {
+        ...(cleanCatalogId ? { catalogId: cleanCatalogId } : {}),
+        ...(cleanBrand ? { brand: cleanBrand } : {}),
+        ...(cleanFormat ? { format: cleanFormat } : {}),
+        ...(upd.section ? { section: upd.section } : {}),
+        ...(upd.sourceType ? { sourceType: upd.sourceType } : {}),
+      };
+      listWrites.push({
+        kind: 'update',
+        rowIds: upd.rowIds,
+        catalogKey: buildShoppingCatalogId(cleanText, {
+          catalogId: cleanCatalogId,
+          brand: cleanBrand,
+          format: cleanFormat,
+        }),
+        apply: (batch) =>
+          batch.update(ref, {
+            text: cleanText,
+            qty: roundCents(Math.max(0.01, Math.min(999, Number(upd.qty) || 1))),
+            unit: cleanUnit,
+            done: false,
+            ...optMeta,
+            updatedAt: serverTimestamp(),
+          }),
+      });
+    }
+
+    for (const item of input.toCreate) {
+      const ref = doc(collection(db, 'households', householdId, 'shopping'));
+      const cleanText = clampStr(item.text, MAX_LENGTHS.shoppingText) || 'Producto';
+      const cleanUnit = normalizeShoppingUnit(item.unit);
+      const cleanCatalogId = item.catalogId
+        ? clampStr(item.catalogId, MAX_LENGTHS.shoppingCatalogId)
+        : '';
+      const cleanBrand = item.brand ? clampStr(item.brand, MAX_LENGTHS.shoppingBrand) : '';
+      const cleanFormat = item.format ? clampStr(item.format, MAX_LENGTHS.shoppingFormat) : '';
+      const optMeta: Record<string, unknown> = {
+        ...(cleanCatalogId ? { catalogId: cleanCatalogId } : {}),
+        ...(cleanBrand ? { brand: cleanBrand } : {}),
+        ...(cleanFormat ? { format: cleanFormat } : {}),
+        ...(item.section ? { section: item.section } : {}),
+        ...(item.sourceType ? { sourceType: item.sourceType } : {}),
+      };
+      listWrites.push({
+        kind: 'create',
+        rowIds: item.rowIds,
+        catalogKey: buildShoppingCatalogId(cleanText, {
+          catalogId: cleanCatalogId,
+          brand: cleanBrand,
+          format: cleanFormat,
+        }),
+        apply: (batch) =>
+          batch.set(ref, {
+            text: cleanText,
+            qty: roundCents(Math.max(0.01, Math.min(999, Number(item.qty) || 1))),
+            unit: cleanUnit,
+            done: false,
+            ...optMeta,
+            addedBy: actor.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+      });
+    }
+
+    const committedRowIds: string[] = [];
+    const failedRowIds: string[] = [];
+    const committedCatalogKeysNeeded = new Set<string>();
+    let createdCount = 0;
+    let updatedCount = 0;
+    let errorMessage: string | undefined;
+
+    for (let i = 0; i < listWrites.length; i += MAX_BATCH_DOCS) {
+      const slice = listWrites.slice(i, i + MAX_BATCH_DOCS);
+      const batch = writeBatch(db);
+      for (const op of slice) {
+        op.apply(batch);
+      }
+      try {
+        await batch.commit();
+        for (const op of slice) {
+          committedRowIds.push(...op.rowIds);
+          committedCatalogKeysNeeded.add(op.catalogKey);
+          if (op.kind === 'create') createdCount += 1;
+          else updatedCount += 1;
+        }
+      } catch (err) {
+        for (let j = i; j < listWrites.length; j++) {
+          failedRowIds.push(...listWrites[j].rowIds);
+        }
+        errorMessage = toUserFriendlyErrorMessage(
+          err,
+          'No se pudieron guardar todos los productos. Puedes reintentar solo los pendientes.'
+        );
+        break;
+      }
+    }
+
+    const listWasEmpty = listWrites.length === 0;
+    const committedCatalogKeys: string[] = [];
+    const failedCatalogItems: typeof input.catalogToRemember = [];
+
+    for (const catOp of input.catalogToRemember) {
+      if (!listWasEmpty && !committedCatalogKeysNeeded.has(catOp.catalogKey)) {
+        continue;
+      }
+      try {
+        await this.upsertShoppingCatalogItem(
+          householdId,
+          {
+            text: catOp.text,
+            defaultUnit: catOp.defaultUnit,
+            ...(catOp.catalogId ? { catalogId: catOp.catalogId } : {}),
+            ...(catOp.brand ? { brand: catOp.brand } : {}),
+            ...(catOp.format ? { format: catOp.format } : {}),
+            ...(catOp.section ? { section: catOp.section } : {}),
+            ...(catOp.sourceType ? { sourceType: catOp.sourceType } : {}),
+          },
+          actor
+        );
+        committedCatalogKeys.push(catOp.catalogKey);
+      } catch (err) {
+        failedCatalogItems.push(catOp);
+        if (!errorMessage) {
+          errorMessage = toUserFriendlyErrorMessage(
+            err,
+            'La lista se actualizó, pero faltaron productos por guardar en el catálogo del hogar.'
+          );
+        }
+      }
+    }
+
+    return {
+      committedRowIds,
+      failedRowIds,
+      createdCount,
+      updatedCount,
+      committedCatalogKeys,
+      failedCatalogItems,
+      ...(errorMessage ? { errorMessage } : {}),
+    };
   }
 
   async upsertShoppingTemplate(
@@ -4182,6 +4963,7 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
         mcSnap,
         gSnap,
         gmSnap,
+        amSnap,
         spSnap,
         shopSnap,
         catalogSnap,
@@ -4200,6 +4982,7 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
         getDocs(collection(db, 'households', householdId, 'monthClosures')),
         getDocs(collection(db, 'households', householdId, 'goals')),
         getDocs(collection(db, 'households', householdId, 'goalMovements')),
+        getDocs(collection(db, 'households', householdId, 'accountMovements')),
         getDocs(collection(db, 'households', householdId, 'savingsPlans')),
         getDocs(collection(db, 'households', householdId, 'shopping')),
         getDocs(collection(db, 'households', householdId, 'shoppingCatalog')),
@@ -4243,6 +5026,9 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
           currency: 'EUR',
         },
         ...(hData?.incomeConfig !== undefined ? { incomeConfig: hData.incomeConfig } : {}),
+        ...(hData?.expenseSplitRules !== undefined
+          ? { expenseSplitRules: hData.expenseSplitRules }
+          : {}),
         ...(hData?.habitualSavingsPlan !== undefined
           ? { habitualSavingsPlan: hData.habitualSavingsPlan }
           : {}),
@@ -4260,6 +5046,12 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
           : {}),
         ...(hData?.commonAccountManualBalance
           ? { commonAccountManualBalance: hData.commonAccountManualBalance }
+          : {}),
+        ...(hData?.commonAccountOpeningBalance
+          ? { commonAccountOpeningBalance: hData.commonAccountOpeningBalance }
+          : {}),
+        ...(hData?.savingsAccountOpeningBalance
+          ? { savingsAccountOpeningBalance: hData.savingsAccountOpeningBalance }
           : {}),
         ...(customCategories.length > 0 ? { customCategories } : {}),
         ...(categoryBudgets.length > 0 ? { categoryBudgets } : {}),
@@ -4309,6 +5101,15 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
           const { createdAt: _c, ...rest } = mapGoalMovement(d.id, d.data());
           return rest;
         }),
+        ...(amSnap.docs.length > 0
+          ? {
+              accountMovements: amSnap.docs.map((d) => {
+                const { createdAt: _c, updatedAt: _u, pendingSync: _p, ...rest } =
+                  mapAccountMovement(d.id, d.data());
+                return rest;
+              }),
+            }
+          : {}),
         ...(spSnap.docs.length > 0
           ? {
               savingsPlans: spSnap.docs
@@ -4340,9 +5141,9 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
     const categoryOps: Array<{ path: string; apply: (batch: ReturnType<typeof writeBatch>) => void }> = [];
     const ops: Array<{ path: string; apply: (batch: ReturnType<typeof writeBatch>) => void }> = [];
 
-    let hSnap, catEx, cbEx, icEx, clEx, itEx, recEx, txExistingMap, budEx, mcEx, gEx, gmEx, shopEx, catalogEx, tplEx;
+    let hSnap, catEx, cbEx, icEx, clEx, itEx, recEx, txExistingMap, budEx, mcEx, gEx, gmEx, amEx, shopEx, catalogEx, tplEx;
     try {
-      [hSnap, catEx, cbEx, icEx, clEx, itEx, recEx, txExistingMap, budEx, mcEx, gEx, gmEx, shopEx, catalogEx, tplEx] =
+      [hSnap, catEx, cbEx, icEx, clEx, itEx, recEx, txExistingMap, budEx, mcEx, gEx, gmEx, amEx, shopEx, catalogEx, tplEx] =
         await Promise.all([
           getDoc(doc(db, 'households', householdId)),
           getDocs(collection(db, 'households', householdId, 'categories')),
@@ -4356,6 +5157,7 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
           getDocs(collection(db, 'households', householdId, 'monthClosures')),
           getDocs(collection(db, 'households', householdId, 'goals')),
           getDocs(collection(db, 'households', householdId, 'goalMovements')),
+          getDocs(collection(db, 'households', householdId, 'accountMovements')),
           getDocs(collection(db, 'households', householdId, 'shopping')),
           getDocs(collection(db, 'households', householdId, 'shoppingCatalog')),
           getDocs(collection(db, 'households', householdId, 'shoppingTemplates')),
@@ -4391,6 +5193,7 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
     const mcSet = existsSet(mcEx);
     const gSet = existsSet(gEx);
     const gmSet = existsSet(gmEx);
+    const amSet = existsSet(amEx);
     const shopSet = existsSet(shopEx);
     const catalogSet = existsSet(catalogEx);
     const tplSet = existsSet(tplEx);
@@ -4516,6 +5319,7 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
       const baseSafeFields = {
         ...fields,
         startMonth: isValidMonthKey(fields.startMonth) ? fields.startMonth : '',
+        splitRule: sanitizeRecurringSplitRule(fields.splitRule),
         paidByDefault: resolvePayer(fields.paidByDefault),
       };
       const ref = doc(db, 'households', householdId, 'recurring', id);
@@ -4565,6 +5369,9 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
               splitPctA: safeSplitPctA,
               isPrivate: canBePrivate,
               notes: fields.notes,
+              ...(typeof fields.chargeConfirmed === 'boolean'
+                ? { chargeConfirmed: fields.chargeConfirmed }
+                : {}),
               updatedAt: serverTimestamp(),
             };
             if (!existingCreatedBy) {
@@ -4633,6 +5440,32 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
                   limit: roundCents(cb.limit),
                   updatedAt: serverTimestamp(),
                 }),
+        });
+      }
+    }
+
+    if (Array.isArray(backup.accountMovements)) {
+      for (const item of backup.accountMovements) {
+        if (mcSet.has(item.monthKey)) continue;
+        if (amSet.has(item.id)) continue;
+        const safeId = isValidAccountMovementId(item.id) ? item.id : generateAccountMovementId();
+        const ref = doc(db, 'households', householdId, 'accountMovements', safeId);
+        const isOther = item.contributorOrigin === 'other' && item.kind === 'aportacion';
+        ops.push({
+          path: `households/${householdId}/accountMovements/${safeId}`,
+          apply: (b) =>
+            b.set(ref, {
+              account: item.account === 'ahorro' ? 'ahorro' : COMMON_ACCOUNT_ID,
+              kind: item.kind === 'retirada' ? 'retirada' : 'aportacion',
+              amount: roundCents(Math.max(0.01, Number(item.amount) || 0.01)),
+              date: item.date,
+              monthKey: item.date.slice(0, 7),
+              ...(isOther ? { contributorOrigin: 'other' } : {}),
+              contributorUid: isOther ? '' : resolveMemberUid(item.contributorUid),
+              recordedByUid: actor.uid,
+              note: clampStr(item.note ?? '', MAX_LENGTHS.movementNote),
+              createdAt: serverTimestamp(),
+            }),
         });
       }
     }
@@ -4883,6 +5716,32 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
         actor
       );
     }
+    if (backup.commonAccountOpeningBalance !== undefined) {
+      await this.saveCommonAccountOpeningBalance(
+        householdId,
+        backup.commonAccountOpeningBalance
+          ? {
+              amount: backup.commonAccountOpeningBalance.amount,
+              referenceDate: backup.commonAccountOpeningBalance.referenceDate,
+              sameDayPolicy: backup.commonAccountOpeningBalance.sameDayPolicy,
+            }
+          : null,
+        actor
+      );
+    }
+    if (backup.savingsAccountOpeningBalance !== undefined) {
+      await this.saveSavingsAccountOpeningBalance(
+        householdId,
+        backup.savingsAccountOpeningBalance
+          ? {
+              amount: backup.savingsAccountOpeningBalance.amount,
+              referenceDate: backup.savingsAccountOpeningBalance.referenceDate,
+              sameDayPolicy: backup.savingsAccountOpeningBalance.sameDayPolicy,
+            }
+          : null,
+        actor
+      );
+    }
     if (typeof backup.mudanzaCompleted === 'boolean') {
       await this.setMudanzaCompleted(householdId, backup.mudanzaCompleted, actor);
     }
@@ -4893,6 +5752,18 @@ export class FirestoreHouseholdRepository implements HouseholdRepository {
           ? {
               monthlyAmount: backup.habitualSavingsPlan.monthlyAmount,
               priorityGoalIds: backup.habitualSavingsPlan.priorityGoalIds,
+            }
+          : null,
+        actor
+      );
+    }
+    if (backup.expenseSplitRules !== undefined) {
+      await this.updateExpenseSplitRules(
+        householdId,
+        backup.expenseSplitRules
+          ? {
+              defaultRule: backup.expenseSplitRules.defaultRule,
+              byCategory: backup.expenseSplitRules.byCategory,
             }
           : null,
         actor

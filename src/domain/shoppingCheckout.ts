@@ -233,7 +233,10 @@ export function isShoppingItemUnchangedForCheckout(
   const sameText = liveItem.text === snapshot.text;
   const sameQty = Math.abs((Number(liveItem.qty) || 0) - (Number(snapshot.qty) || 0)) < 0.001;
   const sameUnit = (liveItem.unit || '') === (snapshot.unit || '');
-  const sameUpdatedAt = (liveItem.updatedAt || '') === (snapshot.updatedAt || '');
+  // Si el artículo se marcó justo antes de finalizar y aún esperaba serverTimestamp()
+  // en caché local (snapshot.updatedAt === ''), validamos por estado y contenido exacto.
+  const sameUpdatedAt =
+    !snapshot.updatedAt || (liveItem.updatedAt || '') === snapshot.updatedAt;
   return sameText && sameQty && sameUnit && sameUpdatedAt;
 }
 

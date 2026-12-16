@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { ArrowUpDown, Check, Lock, Pencil, Search, Trash2, X } from 'lucide-react';
+import { ArrowUpDown, Check, CheckCircle2, Lock, Pencil, Search, Trash2, X } from 'lucide-react';
 import { CategoryTag } from '../CategoryTag';
 import { useNido } from '../../context/NidoContext';
+import { isTransactionPendingChargeConfirmation } from '../../domain/accountBalances';
 import { clampSplitPct, formatDateES, formatEUR, formatMonthLabelES } from '../../domain/finance';
 import {
   COMMON_ACCOUNT_ID,
@@ -45,6 +46,8 @@ interface TransactionsTableSectionProps {
   ) => Promise<boolean>;
   onOpenEditModal: (tx: Transaction) => void;
   onDeleteRequest: (tx: Transaction) => void;
+  onConfirmTransactionCharge?: (tx: Transaction) => Promise<void>;
+  highlightedTxId?: string | null;
 }
 
 export const TransactionsTableSection: React.FC<TransactionsTableSectionProps> = ({
@@ -70,6 +73,8 @@ export const TransactionsTableSection: React.FC<TransactionsTableSectionProps> =
   onSaveInlineEdit,
   onOpenEditModal,
   onDeleteRequest,
+  onConfirmTransactionCharge,
+  highlightedTxId,
 }) => {
   const { categoryRegistry } = useNido();
   const [inlineEditId, setInlineEditId] = useState<string | null>(null);
@@ -78,6 +83,7 @@ export const TransactionsTableSection: React.FC<TransactionsTableSectionProps> =
   const [inlinePaidBy, setInlinePaidBy] = useState<string>(COMMON_ACCOUNT_ID);
   const [inlineSplitPct, setInlineSplitPct] = useState('50');
   const [inlineAmount, setInlineAmount] = useState('');
+  const [confirmingTxId, setConfirmingTxId] = useState<string | null>(null);
 
   const fullNameA = memberA?.displayName?.trim() || 'Persona A';
   const fullNameB = memberB?.displayName?.trim() || 'Pareja';
@@ -256,10 +262,18 @@ export const TransactionsTableSection: React.FC<TransactionsTableSectionProps> =
               {filteredTransactions.map((tx) => {
                 const isInline = !isClosed && inlineEditId === tx.id;
                 const isSelected = selectedTxIds.has(tx.id);
+                const isHighlighted = highlightedTxId === tx.id;
                 return (
                   <tr
                     key={tx.id}
-                    className={isSelected ? 'bg-[#0E5A64]/5 dark:bg-[#0E5A64]/15' : undefined}
+                    data-testid={`tx-row-${tx.id}`}
+                    className={
+                      isHighlighted
+                        ? 'bg-[#0E5A64]/15 dark:bg-[#2AA1AE]/25 ring-1 ring-inset ring-[#0E5A64]/45'
+                        : isSelected
+                          ? 'bg-[#0E5A64]/5 dark:bg-[#0E5A64]/15'
+                          : undefined
+                    }
                   >
                     {!isClosed && (
                       <td className="py-2.5 pr-2 align-middle">
@@ -297,6 +311,14 @@ export const TransactionsTableSection: React.FC<TransactionsTableSectionProps> =
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
                                 <Lock className="w-2.5 h-2.5" />
                                 <span>Privado</span>
+                              </span>
+                            )}
+                            {isTransactionPendingChargeConfirmation(tx) && (
+                              <span
+                                data-testid={`tx-unconfirmed-badge-${tx.id}`}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 text-[10px] font-semibold text-amber-900 dark:text-amber-200"
+                              >
+                                Cargo sin confirmar
                               </span>
                             )}
                           </div>
@@ -416,6 +438,29 @@ export const TransactionsTableSection: React.FC<TransactionsTableSectionProps> =
                           </div>
                         ) : (
                           <div className="inline-flex items-center gap-1">
+                            {isTransactionPendingChargeConfirmation(tx) &&
+                              onConfirmTransactionCharge && (
+                                <button
+                                  type="button"
+                                  data-testid={`confirm-charge-tx-${tx.id}`}
+                                  disabled={confirmingTxId === tx.id}
+                                  onClick={async () => {
+                                    if (confirmingTxId === tx.id) return;
+                                    setConfirmingTxId(tx.id);
+                                    try {
+                                      await onConfirmTransactionCharge(tx);
+                                    } finally {
+                                      setConfirmingTxId(null);
+                                    }
+                                  }}
+                                  className="min-h-[44px] px-2.5 rounded-lg bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>
+                                    {confirmingTxId === tx.id ? 'Confirmando...' : 'Confirmar cargo'}
+                                  </span>
+                                </button>
+                              )}
                             {!tx.isSettlement && (
                               <>
                                 <button

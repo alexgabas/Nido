@@ -14,6 +14,12 @@ import {
   sanitizePlannedCommonCategories,
 } from '../domain/monthlyPlanning';
 import {
+  generateAccountMovementId,
+  isValidAccountMovementId,
+  sanitizeAccountOpeningBalance,
+  sanitizeAccountSameDayPolicy,
+} from '../domain/accountBalances';
+import {
   buildCategoryBudgetDocId,
   canSafelyDeleteCustomCategory,
   CATEGORY_SELECTOR_PREFS_VERSION,
@@ -29,6 +35,7 @@ import {
   buildShoppingCatalogId,
   normalizeShoppingSection,
   normalizeShoppingSourceType,
+  normalizeShoppingText,
   normalizeShoppingUnit,
 } from '../domain/shoppingCatalog';
 import {
@@ -47,6 +54,10 @@ import {
   sanitizeSavingsPlanAllocations,
 } from '../domain/savingsPlan';
 import { sanitizeHouseholdIncomeConfig } from '../domain/incomeProfile';
+import {
+  sanitizeHouseholdExpenseSplitRules,
+  sanitizeRecurringSplitRule,
+} from '../domain/expenseSplitRules';
 import {
   DEFAULT_CHECKLIST_CATALUNYA,
   DEFAULT_FURNITURE_ITEMS,
@@ -72,6 +83,11 @@ import {
 } from '../domain/shoppingCheckout';
 import { COMMON_ACCOUNT_ID, MAX_LENGTHS } from '../types/nido';
 import type {
+  AccountMovement,
+  AccountMovementAccount,
+  AccountMovementKind,
+  AccountMovementOrigin,
+  AccountSameDayPolicy,
   ActivityAction,
   ActivityEntry,
   CategoryBudgetLimit,
@@ -110,6 +126,8 @@ import type {
 import type {
   BankCsvImportItem,
   HouseholdRepository,
+  ShoppingBulkImportCommitInput,
+  ShoppingBulkImportCommitResult,
   Unsubscribe,
   UserProfileInput,
 } from './HouseholdRepository';
@@ -129,6 +147,7 @@ interface DemoState {
   monthClosures: MonthClosure[];
   goals: SavingsGoal[];
   goalMovements: GoalMovement[];
+  accountMovements: AccountMovement[];
   savingsPlans: Record<string, MonthlySavingsPlan>;
   shopping: ShoppingItem[];
   shoppingCatalog: ShoppingCatalogItem[];
@@ -304,6 +323,7 @@ function buildInitialDemoState(): DemoState {
     monthClosures: [],
     goals,
     goalMovements,
+    accountMovements: [],
     savingsPlans: {},
     shopping: [
       { id: 'shop_1', text: 'Leche semidesnatada', qty: 6, unit: 'L', done: false, addedBy: uidA, createdAt: ts, updatedAt: ts },
@@ -373,6 +393,9 @@ export class DemoHouseholdRepository implements HouseholdRepository {
         }
         if (loaded && (!loaded.savingsPlans || typeof loaded.savingsPlans !== 'object')) {
           loaded.savingsPlans = {};
+        }
+        if (loaded && !Array.isArray(loaded.accountMovements)) {
+          loaded.accountMovements = [];
         }
       }
     } catch {
@@ -491,6 +514,7 @@ export class DemoHouseholdRepository implements HouseholdRepository {
       monthClosures: [],
       goals: [],
       goalMovements: [],
+      accountMovements: [],
       savingsPlans: {},
       shopping: [],
       shoppingCatalog: [],
@@ -743,6 +767,12 @@ export class DemoHouseholdRepository implements HouseholdRepository {
       .sort((a, b) => b.date.localeCompare(a.date));
   }
 
+  async fetchSharedTransactions(_hid: string): Promise<Transaction[]> {
+    return this.state.transactions
+      .filter((t) => !t.isPrivate)
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }
+
   subscribeBudget(_hid: string, monthKey: string, onData: (b: MonthlyBudget | null) => void): Unsubscribe {
     return this.subscribe(() => onData(this.state.budgets[monthKey] ?? null));
   }
@@ -755,9 +785,32 @@ export class DemoHouseholdRepository implements HouseholdRepository {
     return this.subscribe(() => onData([...this.state.goals]));
   }
 
+  async fetchGoals(_hid: string): Promise<SavingsGoal[]> {
+    return this.state.goals.map((g) => ({ ...g }));
+  }
+
   subscribeGoalMovements(_hid: string, onData: (m: GoalMovement[]) => void): Unsubscribe {
     return this.subscribe(() =>
       onData([...this.state.goalMovements].sort((a, b) => b.date.localeCompare(a.date)))
+    );
+  }
+
+  async fetchGoalMovements(_hid: string): Promise<GoalMovement[]> {
+    return this.state.goalMovements
+      .map((m) => ({ ...m }))
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }
+
+  subscribeAccountMovements(
+    _hid: string,
+    onData: (movements: AccountMovement[]) => void
+  ): Unsubscribe {
+    return this.subscribe(() =>
+      onData(
+        [...this.state.accountMovements].sort(
+          (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
+        )
+      )
     );
   }
 
@@ -767,6 +820,15 @@ export class DemoHouseholdRepository implements HouseholdRepository {
         Object.values(this.state.savingsPlans).sort((a, b) => b.monthKey.localeCompare(a.monthKey))
       )
     );
+  }
+
+  async fetchSavingsPlan(_hid: string, monthKey: string): Promise<MonthlySavingsPlan | null> {
+    const plan = this.state.savingsPlans[monthKey];
+    if (!plan) return null;
+    return {
+      ...plan,
+      allocations: plan.allocations.map((a) => ({ ...a })),
+    };
   }
 
   subscribeShopping(_hid: string, onData: (items: ShoppingItem[]) => void): Unsubscribe {
@@ -927,6 +989,53 @@ export class DemoHouseholdRepository implements HouseholdRepository {
     this.emit();
   }
 
+  async updateExpenseSplitRules(
+    hid: string,
+    rules: {
+      defaultRule: 'equal' | 'income';
+      byCategory: Record<string, 'equal' | 'income'>;
+    } | null,
+    actor: UserProfileInput
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    if (rules === null) {
+      this.state.household.expenseSplitRules = null;
+      this.state.household.updatedAt = now;
+      this.logActivity(
+        actor,
+        'delete',
+        'reparto_gastos',
+        hid,
+        'Restableció las reglas de reparto de gastos'
+      );
+      this.emit();
+      return;
+    }
+    const clean = sanitizeHouseholdExpenseSplitRules({
+      defaultRule: rules.defaultRule,
+      byCategory: rules.byCategory,
+      updatedBy: actor.uid,
+      updatedAt: now,
+    });
+    if (!clean) {
+      throw new Error('Reglas de reparto de gastos no válidas.');
+    }
+    this.state.household.expenseSplitRules = clean;
+    this.state.household.updatedAt = now;
+    const exceptionsCount = Object.keys(clean.byCategory).length;
+    const generalLabel = clean.defaultRule === 'income' ? 'según salarios' : 'a medias (50/50)';
+    this.logActivity(
+      actor,
+      'update',
+      'reparto_gastos',
+      hid,
+      exceptionsCount > 0
+        ? `Actualizó reglas de reparto de gastos (general ${generalLabel}, ${exceptionsCount} ${exceptionsCount === 1 ? 'excepción' : 'excepciones'})`
+        : `Actualizó reglas de reparto de gastos (general ${generalLabel})`
+    );
+    this.emit();
+  }
+
   async saveHabitualSavingsPlan(
     hid: string,
     plan: { monthlyAmount: number; priorityGoalIds: string[] } | null,
@@ -1008,6 +1117,250 @@ export class DemoHouseholdRepository implements HouseholdRepository {
       };
     }
     this.state.household.updatedAt = now;
+    this.emit();
+  }
+
+  async saveCommonAccountOpeningBalance(
+    _hid: string,
+    balance: {
+      amount: number;
+      referenceDate: string;
+      sameDayPolicy: AccountSameDayPolicy;
+    } | null,
+    actor: UserProfileInput
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    if (balance === null) {
+      this.state.household.commonAccountOpeningBalance = null;
+    } else {
+      const amount = roundCents(Math.max(0, Number(balance.amount) || 0));
+      const referenceDate = isValidLocalDateISO(balance.referenceDate)
+        ? balance.referenceDate
+        : getTodayLocalISO();
+      const sameDayPolicy = sanitizeAccountSameDayPolicy(balance.sameDayPolicy);
+      this.state.household.commonAccountOpeningBalance = {
+        amount,
+        referenceDate,
+        sameDayPolicy,
+        configuredBy: actor.uid,
+        configuredAt: now,
+      };
+    }
+    this.state.household.updatedAt = now;
+    this.logActivity(
+      actor,
+      'update',
+      'cuenta_comun',
+      this.state.household.id,
+      balance === null
+        ? 'Restableció el saldo inicial de Cuenta común'
+        : `Configuró el saldo inicial de Cuenta común (${roundCents(Math.max(0, Number(balance.amount) || 0))} €)`
+    );
+    this.emit();
+  }
+
+  async saveSavingsAccountOpeningBalance(
+    _hid: string,
+    balance: {
+      amount: number;
+      referenceDate: string;
+      sameDayPolicy: AccountSameDayPolicy;
+    } | null,
+    actor: UserProfileInput
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    if (balance === null) {
+      this.state.household.savingsAccountOpeningBalance = null;
+    } else {
+      const amount = roundCents(Math.max(0, Number(balance.amount) || 0));
+      const referenceDate = isValidLocalDateISO(balance.referenceDate)
+        ? balance.referenceDate
+        : getTodayLocalISO();
+      const sameDayPolicy = sanitizeAccountSameDayPolicy(balance.sameDayPolicy);
+      this.state.household.savingsAccountOpeningBalance = {
+        amount,
+        referenceDate,
+        sameDayPolicy,
+        configuredBy: actor.uid,
+        configuredAt: now,
+      };
+    }
+    this.state.household.updatedAt = now;
+    this.logActivity(
+      actor,
+      'update',
+      'cuenta_ahorro',
+      this.state.household.id,
+      balance === null
+        ? 'Desactivó la Cuenta de ahorro unificada'
+        : `Configuró el saldo inicial de Cuenta de ahorro (${roundCents(Math.max(0, Number(balance.amount) || 0))} €)`
+    );
+    this.emit();
+  }
+
+  async addAccountMovement(
+    _hid: string,
+    input: {
+      id?: string;
+      account: AccountMovementAccount;
+      kind: AccountMovementKind;
+      amount: number;
+      date: string;
+      contributorOrigin?: AccountMovementOrigin;
+      contributorUid: string;
+      note?: string;
+    },
+    actor: UserProfileInput
+  ): Promise<{ id: string; alreadyExisted: boolean }> {
+    const cleanAmount = roundCents(Number(input.amount));
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      throw new Error('Introduce un importe válido mayor que 0 €.');
+    }
+    if (!isValidLocalDateISO(input.date)) {
+      throw new Error('Selecciona una fecha válida.');
+    }
+    const origin: AccountMovementOrigin = input.contributorOrigin === 'other' ? 'other' : 'member';
+    if (origin === 'other' && input.kind !== 'aportacion') {
+      throw new Error('Una retirada debe asociarse a un miembro del hogar.');
+    }
+    const monthKey = input.date.slice(0, 7);
+    const id =
+      input.id && isValidAccountMovementId(input.id)
+        ? input.id
+        : generateAccountMovementId();
+
+    if (this.state.accountMovements.some((m) => m.id === id)) {
+      return { id, alreadyExisted: true };
+    }
+
+    this.assertMonthNotClosed(monthKey);
+
+    if (origin === 'member' && !this.state.household.memberUids.includes(input.contributorUid)) {
+      throw new Error('La persona seleccionada no pertenece a este hogar.');
+    }
+
+    const now = new Date().toISOString();
+    const note = (input.note ?? '').trim().slice(0, MAX_LENGTHS.movementNote);
+    const created: AccountMovement = {
+      id,
+      account: input.account,
+      kind: input.kind,
+      amount: cleanAmount,
+      date: input.date,
+      monthKey,
+      ...(origin === 'other' ? { contributorOrigin: 'other' as const } : {}),
+      contributorUid: origin === 'other' ? '' : input.contributorUid,
+      recordedByUid: actor.uid,
+      note,
+      createdAt: now,
+    };
+    this.state.accountMovements = [created, ...this.state.accountMovements];
+    const accLabel = input.account === COMMON_ACCOUNT_ID ? 'Cuenta común' : 'Cuenta de ahorro';
+    const actionLabel =
+      origin === 'other'
+        ? 'Ingreso de otros en'
+        : input.kind === 'aportacion'
+          ? 'Aportación a'
+          : 'Retirada de';
+    this.logActivity(
+      actor,
+      'create',
+      input.account === COMMON_ACCOUNT_ID ? 'cuenta_comun' : 'cuenta_ahorro',
+      id,
+      `${actionLabel} ${accLabel} (${cleanAmount} €)`
+    );
+    this.emit();
+    return { id, alreadyExisted: false };
+  }
+
+  async updateAccountMovement(
+    _hid: string,
+    id: string,
+    input: {
+      account: AccountMovementAccount;
+      amount: number;
+      date: string;
+      contributorOrigin?: AccountMovementOrigin;
+      contributorUid: string;
+      note?: string;
+    },
+    actor: UserProfileInput
+  ): Promise<void> {
+    const existing = this.state.accountMovements.find((m) => m.id === id);
+    if (!existing) {
+      throw new Error('No se encontró la aportación que intentas corregir.');
+    }
+    if (existing.kind !== 'aportacion') {
+      throw new Error('Solo se pueden editar aportaciones.');
+    }
+    const cleanAmount = roundCents(Number(input.amount));
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      throw new Error('Introduce un importe válido mayor que 0 €.');
+    }
+    if (!isValidLocalDateISO(input.date)) {
+      throw new Error('Selecciona una fecha válida.');
+    }
+    const origin: AccountMovementOrigin = input.contributorOrigin === 'other' ? 'other' : 'member';
+    if (origin === 'member' && !this.state.household.memberUids.includes(input.contributorUid)) {
+      throw new Error('La persona seleccionada no pertenece a este hogar.');
+    }
+    const nextMonthKey = input.date.slice(0, 7);
+
+    // Proteger tanto el mes original como el mes de destino
+    this.assertMonthNotClosed(existing.monthKey);
+    if (nextMonthKey !== existing.monthKey) {
+      this.assertMonthNotClosed(nextMonthKey);
+    }
+
+    const now = new Date().toISOString();
+    const note = (input.note ?? '').trim().slice(0, MAX_LENGTHS.movementNote);
+    const updated: AccountMovement = {
+      ...existing,
+      account: input.account,
+      kind: 'aportacion',
+      amount: cleanAmount,
+      date: input.date,
+      monthKey: nextMonthKey,
+      ...(origin === 'other' ? { contributorOrigin: 'other' as const } : { contributorOrigin: 'member' as const }),
+      contributorUid: origin === 'other' ? '' : input.contributorUid,
+      recordedByUid: existing.recordedByUid,
+      createdAt: existing.createdAt,
+      note,
+      updatedByUid: actor.uid,
+      updatedAt: now,
+    };
+
+    this.state.accountMovements = this.state.accountMovements.map((m) =>
+      m.id === id ? updated : m
+    );
+    const accLabel = input.account === COMMON_ACCOUNT_ID ? 'Cuenta común' : 'Cuenta de ahorro';
+    this.logActivity(
+      actor,
+      'update',
+      input.account === COMMON_ACCOUNT_ID ? 'cuenta_comun' : 'cuenta_ahorro',
+      id,
+      `Corrigió aportación en ${accLabel} (${cleanAmount} €)`
+    );
+    this.emit();
+  }
+
+  async deleteAccountMovement(
+    _hid: string,
+    id: string,
+    actor: UserProfileInput
+  ): Promise<void> {
+    const existing = this.state.accountMovements.find((m) => m.id === id);
+    if (!existing) return;
+    this.assertMonthNotClosed(existing.monthKey);
+    this.state.accountMovements = this.state.accountMovements.filter((m) => m.id !== id);
+    const accLabel = existing.account === COMMON_ACCOUNT_ID ? 'Cuenta común' : 'Cuenta de ahorro';
+    this.logActivity(
+      actor,
+      'delete',
+      existing.account === COMMON_ACCOUNT_ID ? 'cuenta_comun' : 'cuenta_ahorro',
+      id,
+      `Eliminó movimiento de ${accLabel} (${existing.amount} €)`
+    );
     this.emit();
   }
 
@@ -1351,9 +1704,11 @@ export class DemoHouseholdRepository implements HouseholdRepository {
     const now = new Date().toISOString();
     const id = rec.id || `rec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const startMonth = isValidMonthKey(rec.startMonth) ? rec.startMonth : '';
+    const cleanSplitRule = sanitizeRecurringSplitRule(rec.splitRule);
     const cleanRec = {
       ...rec,
       ...(startMonth ? { startMonth } : { startMonth: '' }),
+      splitRule: cleanSplitRule,
     };
     if (rec.id) {
       this.state.recurring = this.state.recurring.map((r) => {
@@ -1487,7 +1842,8 @@ export class DemoHouseholdRepository implements HouseholdRepository {
     monthKey: string,
     missing: RecurringExpense[],
     defaultSplitPctA: number,
-    actor: UserProfileInput
+    actor: UserProfileInput,
+    options?: { resolveSplitPct?: (rec: RecurringExpense) => number }
   ): Promise<number> {
     if (missing.length === 0 || !isValidMonthKey(monthKey)) return 0;
     this.assertMonthNotClosed(monthKey);
@@ -1504,6 +1860,13 @@ export class DemoHouseholdRepository implements HouseholdRepository {
       );
       if (alreadyExists) continue;
 
+      const resolvedPct = options?.resolveSplitPct
+        ? clampSplitPct(options.resolveSplitPct(rec), defaultSplitPctA)
+        : rec.splitOverride !== null && rec.splitOverride !== undefined
+          ? clampSplitPct(rec.splitOverride, defaultSplitPctA)
+          : clampSplitPct(defaultSplitPctA, 50);
+
+      const paidBy = rec.paidByDefault || COMMON_ACCOUNT_ID;
       this.state.transactions.push({
         id: detId,
         monthKey,
@@ -1511,17 +1874,15 @@ export class DemoHouseholdRepository implements HouseholdRepository {
         category: rec.category,
         amount: rec.amount,
         date: clampDateForMonth(monthKey, rec.dayOfMonth),
-        paidBy: rec.paidByDefault || COMMON_ACCOUNT_ID,
+        paidBy,
         recurringId: rec.id,
-        splitPctA:
-          rec.splitOverride !== null && rec.splitOverride !== undefined
-            ? clampSplitPct(rec.splitOverride, defaultSplitPctA)
-            : clampSplitPct(defaultSplitPctA, 50),
+        splitPctA: resolvedPct,
         isSettlement: false,
         settlementTo: '',
         isPrivate: false,
         createdBy: actor.uid,
         notes: 'Generado desde plantilla recurrente',
+        ...(paidBy === COMMON_ACCOUNT_ID ? { chargeConfirmed: false } : {}),
         createdAt: now,
         updatedAt: now,
       });
@@ -1587,6 +1948,34 @@ export class DemoHouseholdRepository implements HouseholdRepository {
     }
     this.emit();
     return id;
+  }
+
+  async confirmTransactionCharge(
+    _hid: string,
+    txId: string,
+    actor: UserProfileInput
+  ): Promise<{ alreadyConfirmed: boolean }> {
+    const existing = this.state.transactions.find((t) => t.id === txId);
+    if (!existing) return { alreadyConfirmed: true };
+    this.assertMonthNotClosed(existing.monthKey);
+    if (existing.chargeConfirmed !== false) {
+      return { alreadyConfirmed: true };
+    }
+    const now = new Date().toISOString();
+    this.state.transactions = this.state.transactions.map((t) =>
+      t.id === txId ? { ...t, chargeConfirmed: true, updatedAt: now } : t
+    );
+    if (!existing.isPrivate) {
+      this.logActivity(
+        actor,
+        'update',
+        'gasto',
+        txId,
+        `Confirmó el cargo de "${existing.concept}" (${existing.amount} €)`
+      );
+    }
+    this.emit();
+    return { alreadyConfirmed: false };
   }
 
   async restoreTransaction(_hid: string, tx: Transaction, actor: UserProfileInput): Promise<void> {
@@ -2248,6 +2637,7 @@ export class DemoHouseholdRepository implements HouseholdRepository {
       format?: string;
       section?: ShoppingSection;
       sourceType?: ShoppingSourceType;
+      overwriteText?: boolean;
     },
     actor: UserProfileInput
   ): Promise<string> {
@@ -2267,11 +2657,17 @@ export class DemoHouseholdRepository implements HouseholdRepository {
     const now = new Date().toISOString();
     const existing = this.state.shoppingCatalog.find((c) => c.id === id);
     if (existing) {
+      const nextText =
+        !input.overwriteText &&
+        existing.text &&
+        normalizeShoppingText(existing.text) === normalizeShoppingText(cleanText)
+          ? existing.text
+          : cleanText;
       this.state.shoppingCatalog = this.state.shoppingCatalog.map((c) =>
         c.id === id
           ? {
               ...c,
-              text: cleanText,
+              text: nextText,
               defaultUnit: cleanUnit || c.defaultUnit,
               usageCount: Math.min(100000, c.usageCount + 1),
               lastUsedAt: now,
@@ -2313,6 +2709,113 @@ export class DemoHouseholdRepository implements HouseholdRepository {
       c.id === id ? { ...c, favorite: Boolean(favorite), updatedAt: now } : c
     );
     this.emit();
+  }
+
+  async deleteShoppingCatalogItem(_hid: string, id: string): Promise<void> {
+    const cleanId = id.trim();
+    if (!cleanId) return;
+    this.state.shoppingCatalog = this.state.shoppingCatalog.filter((c) => c.id !== cleanId);
+    this.emit();
+  }
+
+  async commitShoppingBulkImport(
+    hid: string,
+    input: ShoppingBulkImportCommitInput,
+    actor: UserProfileInput
+  ): Promise<ShoppingBulkImportCommitResult> {
+    const now = new Date().toISOString();
+    const committedRowIds: string[] = [];
+    const committedCatalogKeysNeeded = new Set<string>();
+    let createdCount = 0;
+    let updatedCount = 0;
+
+    if (input.toUpdate.length > 0) {
+      const updatesById = new Map(input.toUpdate.map((u) => [u.id, u]));
+      this.state.shopping = this.state.shopping.map((item) => {
+        const upd = updatesById.get(item.id);
+        if (!upd) return item;
+        return {
+          ...item,
+          qty: roundCents(Math.max(0.01, Math.min(999, upd.qty))),
+          ...(upd.section ? { section: upd.section } : {}),
+          done: false,
+          updatedAt: now,
+        };
+      });
+      for (const upd of input.toUpdate) {
+        committedRowIds.push(...upd.rowIds);
+        updatedCount += 1;
+        committedCatalogKeysNeeded.add(
+          buildShoppingCatalogId(upd.text, {
+            catalogId: upd.catalogId,
+            brand: upd.brand,
+            format: upd.format,
+          })
+        );
+      }
+    }
+
+    for (let i = 0; i < input.toCreate.length; i++) {
+      const it = input.toCreate[i];
+      const cleanText = it.text.trim().slice(0, MAX_LENGTHS.shoppingText) || 'Producto';
+      this.state.shopping.push({
+        id: `shop_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+        text: cleanText,
+        qty: roundCents(Math.max(0.01, Math.min(999, it.qty))),
+        ...(it.unit ? { unit: normalizeShoppingUnit(it.unit) } : {}),
+        done: false,
+        ...(it.catalogId ? { catalogId: it.catalogId } : {}),
+        ...(it.brand ? { brand: it.brand } : {}),
+        ...(it.format ? { format: it.format } : {}),
+        ...(it.section ? { section: it.section } : {}),
+        ...(it.sourceType ? { sourceType: it.sourceType } : {}),
+        addedBy: actor.uid,
+        createdAt: now,
+        updatedAt: now,
+      });
+      committedRowIds.push(...it.rowIds);
+      createdCount += 1;
+      committedCatalogKeysNeeded.add(
+        buildShoppingCatalogId(cleanText, {
+          catalogId: it.catalogId,
+          brand: it.brand,
+          format: it.format,
+        })
+      );
+    }
+
+    if (createdCount > 0 || updatedCount > 0) {
+      this.emit();
+    }
+
+    const listWasEmpty = input.toCreate.length === 0 && input.toUpdate.length === 0;
+    const committedCatalogKeys: string[] = [];
+    for (const catOp of input.catalogToRemember) {
+      if (!listWasEmpty && !committedCatalogKeysNeeded.has(catOp.catalogKey)) continue;
+      await this.upsertShoppingCatalogItem(
+        hid,
+        {
+          text: catOp.text,
+          defaultUnit: catOp.defaultUnit,
+          ...(catOp.catalogId ? { catalogId: catOp.catalogId } : {}),
+          ...(catOp.brand ? { brand: catOp.brand } : {}),
+          ...(catOp.format ? { format: catOp.format } : {}),
+          ...(catOp.section ? { section: catOp.section } : {}),
+          ...(catOp.sourceType ? { sourceType: catOp.sourceType } : {}),
+        },
+        actor
+      );
+      committedCatalogKeys.push(catOp.catalogKey);
+    }
+
+    return {
+      committedRowIds,
+      failedRowIds: [],
+      createdCount,
+      updatedCount,
+      committedCatalogKeys,
+      failedCatalogItems: [],
+    };
   }
 
   async upsertShoppingTemplate(
@@ -2445,6 +2948,9 @@ export class DemoHouseholdRepository implements HouseholdRepository {
       ...(this.state.household.incomeConfig !== undefined
         ? { incomeConfig: this.state.household.incomeConfig }
         : {}),
+      ...(this.state.household.expenseSplitRules !== undefined
+        ? { expenseSplitRules: this.state.household.expenseSplitRules }
+        : {}),
       ...(this.state.household.habitualSavingsPlan !== undefined
         ? { habitualSavingsPlan: this.state.household.habitualSavingsPlan }
         : {}),
@@ -2465,6 +2971,12 @@ export class DemoHouseholdRepository implements HouseholdRepository {
         : {}),
       ...(this.state.household.commonAccountManualBalance
         ? { commonAccountManualBalance: { ...this.state.household.commonAccountManualBalance } }
+        : {}),
+      ...(this.state.household.commonAccountOpeningBalance
+        ? { commonAccountOpeningBalance: { ...this.state.household.commonAccountOpeningBalance } }
+        : {}),
+      ...(this.state.household.savingsAccountOpeningBalance
+        ? { savingsAccountOpeningBalance: { ...this.state.household.savingsAccountOpeningBalance } }
         : {}),
       ...(this.state.customCategories.length > 0
         ? {
@@ -2489,6 +3001,13 @@ export class DemoHouseholdRepository implements HouseholdRepository {
       monthClosures: this.state.monthClosures.map(({ closedAt: _c, ...r }) => r),
       goals: this.state.goals.map(({ createdAt: _c, updatedAt: _u, ...r }) => r),
       goalMovements: this.state.goalMovements.map(({ createdAt: _c, ...r }) => r),
+      ...(this.state.accountMovements.length > 0
+        ? {
+            accountMovements: this.state.accountMovements.map(
+              ({ createdAt: _c, updatedAt: _u, pendingSync: _p, ...r }) => r
+            ),
+          }
+        : {}),
       ...(Object.keys(this.state.savingsPlans).length > 0
         ? {
             savingsPlans: Object.values(this.state.savingsPlans)
@@ -2531,6 +3050,12 @@ export class DemoHouseholdRepository implements HouseholdRepository {
           ? null
           : sanitizeHouseholdIncomeConfig(backup.incomeConfig, backup.settings);
     }
+    if (backup.expenseSplitRules !== undefined) {
+      this.state.household.expenseSplitRules =
+        backup.expenseSplitRules === null
+          ? null
+          : sanitizeHouseholdExpenseSplitRules(backup.expenseSplitRules);
+    }
     if (backup.habitualSavingsPlan !== undefined) {
       this.state.household.habitualSavingsPlan =
         backup.habitualSavingsPlan === null
@@ -2562,6 +3087,18 @@ export class DemoHouseholdRepository implements HouseholdRepository {
         backup.commonAccountManualBalance === null
           ? null
           : sanitizeCommonAccountManualBalance(backup.commonAccountManualBalance);
+    }
+    if (backup.commonAccountOpeningBalance !== undefined) {
+      this.state.household.commonAccountOpeningBalance =
+        backup.commonAccountOpeningBalance === null
+          ? null
+          : sanitizeAccountOpeningBalance(backup.commonAccountOpeningBalance);
+    }
+    if (backup.savingsAccountOpeningBalance !== undefined) {
+      this.state.household.savingsAccountOpeningBalance =
+        backup.savingsAccountOpeningBalance === null
+          ? null
+          : sanitizeAccountOpeningBalance(backup.savingsAccountOpeningBalance);
     }
     if (Array.isArray(backup.customCategories)) {
       this.state.customCategories = backup.customCategories.map((c) => ({
@@ -2655,6 +3192,23 @@ export class DemoHouseholdRepository implements HouseholdRepository {
     this.state.monthClosures = Array.from(closuresByMonth.values());
     this.state.goals = backup.goals.map((g) => ({ ...g, createdAt: now, updatedAt: now }));
     this.state.goalMovements = backup.goalMovements.map((m) => ({ ...m, createdAt: now }));
+    if (Array.isArray(backup.accountMovements)) {
+      const preservedClosedAccMovs = this.state.accountMovements.filter((m) =>
+        alreadyClosedMonths.has(m.monthKey)
+      );
+      const importedAccMovs = backup.accountMovements
+        .filter((m) => !alreadyClosedMonths.has(m.monthKey))
+        .map((m) => ({
+          ...m,
+          createdAt: now,
+        }));
+      const mergedAccMovs = new Map<string, AccountMovement>();
+      for (const m of preservedClosedAccMovs) mergedAccMovs.set(m.id, m);
+      for (const m of importedAccMovs) {
+        if (!mergedAccMovs.has(m.id)) mergedAccMovs.set(m.id, m);
+      }
+      this.state.accountMovements = Array.from(mergedAccMovs.values());
+    }
     if (Array.isArray(backup.savingsPlans)) {
       const goalsById = new Map(this.state.goals.map((g) => [g.id, g]));
       const nextPlans: Record<string, MonthlySavingsPlan> = {};

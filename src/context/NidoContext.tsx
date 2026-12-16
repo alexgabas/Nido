@@ -34,6 +34,8 @@ import {
 import { usePwaUpdateBlock } from '../services/pwaUpdateGuard';
 import { annualBalanceSessionCache } from '../domain/annualBalance';
 import { globalSearchSessionCache } from '../domain/globalSearch';
+import { monthlyInsightsSessionCache } from '../domain/monthlyInsights';
+import { cleanupRetiredLocalModelArtifacts } from '../domain/askNido';
 import {
   isMudanzaCompleted,
   isValidNavTab,
@@ -49,6 +51,9 @@ import type {
 } from '../repositories/HouseholdRepository';
 import { auth, googleProvider, toUserFriendlyErrorMessage } from '../services/firebase';
 import type {
+  AccountMovement,
+  AccountMovementAccount,
+  AccountMovementKind,
   ActivityEntry,
   CategoryBudgetLimit,
   ChecklistItem,
@@ -81,6 +86,26 @@ interface UndoToastState {
   id: number;
   message: string;
   onUndo: () => Promise<void>;
+}
+
+export interface PendingMensualNavigation {
+  monthKey?: string;
+  categoryId?: string;
+  payerId?: string;
+  searchQuery?: string;
+  highlightTxId?: string;
+  highlightAccountMovementId?: string;
+  openCommonLedger?: boolean;
+  section?: 'transactions' | 'common_account' | 'budget' | 'plantillas';
+}
+
+export interface ContributionModalOptions {
+  initialDestination?: AccountMovementAccount;
+  initialKind?: AccountMovementKind;
+  initialDate?: string;
+  initialContributorUid?: string;
+  /** Cuando se proporciona (solo aportaciones), abre el formulario en modo edición sin perder su ID ni autoría original. */
+  editingMovement?: AccountMovement;
 }
 
 interface NidoContextValue {
@@ -117,6 +142,12 @@ interface NidoContextValue {
   setSelectedMonthKey: (mk: string) => void;
   focusMensualSection: 'plantillas' | 'cierre_guiado' | null;
   clearFocusMensualSection: () => void;
+  pendingMensualNavigation: PendingMensualNavigation | null;
+  navigateToMensualFromAskNido: (nav: PendingMensualNavigation) => void;
+  clearPendingMensualNavigation: () => void;
+  pendingSavingsMovementFocusId: string | null;
+  navigateToSavingsMovement: (movementId: string) => void;
+  clearPendingSavingsMovementFocus: () => void;
   openHabitualSetupInAvanzado: () => Promise<void>;
   openGuidedMonthClose: (monthKey: string) => void;
   uiMode: UiMode;
@@ -134,6 +165,10 @@ interface NidoContextValue {
     onSaved?: () => Promise<void> | void
   ) => void;
   clearQuickExpensePrefill: () => void;
+  contributionModalOpen: boolean;
+  contributionModalOptions: ContributionModalOptions | null;
+  openContributionModal: (options?: ContributionModalOptions) => void;
+  closeContributionModal: () => void;
   shoppingOpen: boolean;
   setShoppingOpen: (open: boolean) => void;
   openShoppingList: () => void;
@@ -173,6 +208,7 @@ interface NidoContextValue {
   goals: SavingsGoal[];
   goalsLoaded: boolean;
   goalMovements: GoalMovement[];
+  accountMovements: AccountMovement[];
   savingsPlans: MonthlySavingsPlan[];
   savingsPlansLoading: boolean;
   savingsPlansError: string | null;
@@ -241,6 +277,7 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [goals, setGoals] = useState<SavingsGoal[]>([]);
   const [goalsLoaded, setGoalsLoaded] = useState(false);
   const [goalMovements, setGoalMovements] = useState<GoalMovement[]>([]);
+  const [accountMovements, setAccountMovements] = useState<AccountMovement[]>([]);
   const [savingsPlans, setSavingsPlans] = useState<MonthlySavingsPlan[]>([]);
   const [savingsPlansLoading, setSavingsPlansLoading] = useState(false);
   const [savingsPlansError, setSavingsPlansError] = useState<string | null>(null);
@@ -265,8 +302,16 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const uiModeRef = useRef<UiMode>('sencillo');
   const [selectedMonthKey, setSelectedMonthKey] = useState<string>(() => getCurrentMonthKeyLocal());
   const [focusMensualSection, setFocusMensualSection] = useState<'plantillas' | 'cierre_guiado' | null>(null);
+  const [pendingMensualNavigation, setPendingMensualNavigation] =
+    useState<PendingMensualNavigation | null>(null);
+  const [pendingSavingsMovementFocusId, setPendingSavingsMovementFocusId] = useState<string | null>(
+    null
+  );
   const [quickExpenseOpen, setQuickExpenseOpen] = useState(false);
   const [quickExpensePrefill, setQuickExpensePrefill] = useState<ExpensePrefill | null>(null);
+  const [contributionModalOpen, setContributionModalOpen] = useState(false);
+  const [contributionModalOptions, setContributionModalOptions] =
+    useState<ContributionModalOptions | null>(null);
   const [shoppingOpen, setShoppingOpenState] = useState(false);
   const [pendingShoppingCleanupSnapshots, setPendingShoppingCleanupSnapshots] = useState<
     ShoppingCheckoutItemSnapshot[]
@@ -381,6 +426,16 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const clearQuickExpensePrefill = useCallback(() => {
     setQuickExpensePrefill(null);
     quickExpenseOnSavedRef.current = null;
+  }, []);
+
+  const openContributionModal = useCallback((options?: ContributionModalOptions) => {
+    setContributionModalOptions(options ?? null);
+    setContributionModalOpen(true);
+  }, []);
+
+  const closeContributionModal = useCallback(() => {
+    setContributionModalOpen(false);
+    setContributionModalOptions(null);
   }, []);
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
@@ -672,37 +727,46 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return repo.subscribeRecurring(householdId, setRecurring, onErr);
   }, [householdId, viewerUid, uiMode, effectiveTab, repo]);
 
-  // 6) Recent 12 months transactions (Inicio, Ahorros, or Avanzado Mensual/Ajustes)
+  // 6) Recent transactions (Inicio, Mensual en ambos modos, Ahorros, o Avanzado Ajustes)
+  // Ampliamos el inicio si el saldo de partida de Cuenta común es anterior a hace 11 meses.
+  const baseMinRecentMonth = shiftMonthKey(getCurrentMonthKeyLocal(), -11);
+  const commonOpeningRefMonth = household?.commonAccountOpeningBalance?.referenceDate?.slice(0, 7);
+  const effectiveMinRecentMonth =
+    commonOpeningRefMonth &&
+    /^\d{4}-\d{2}$/.test(commonOpeningRefMonth) &&
+    commonOpeningRefMonth < baseMinRecentMonth
+      ? commonOpeningRefMonth
+      : baseMinRecentMonth;
+
   useEffect(() => {
     const needed =
       effectiveTab === 'inicio' ||
+      effectiveTab === 'mensual' ||
       effectiveTab === 'ahorros' ||
-      (uiMode === 'avanzado' && (effectiveTab === 'mensual' || effectiveTab === 'ajustes'));
+      (uiMode === 'avanzado' && effectiveTab === 'ajustes');
     if (!householdId || !viewerUid || !needed) {
       setRecentTransactions([]);
       return;
     }
-    const minRecentMonth = shiftMonthKey(getCurrentMonthKeyLocal(), -11);
     const onErr = (e: Error) =>
       setHouseholdError(toUserFriendlyErrorMessage(e, 'No se pudo cargar el historial reciente.'));
     return repo.subscribeTransactionsRecentMonths(
       householdId,
       viewerUid,
-      minRecentMonth,
+      effectiveMinRecentMonth,
       setRecentTransactions,
       onErr
     );
-  }, [householdId, viewerUid, uiMode, effectiveTab, repo]);
+  }, [householdId, viewerUid, uiMode, effectiveTab, effectiveMinRecentMonth, repo]);
 
   const currentMonthTransactions = useMemo(() => {
     const currentMonthKey = getCurrentMonthKeyLocal();
     return recentTransactions.filter((t) => t.monthKey === currentMonthKey);
   }, [recentTransactions]);
 
-  // 7) Selected month transactions (Sencillo · Mensual, or Avanzado · Mensual when outside 12m window)
-  const minRecentMonthKey = shiftMonthKey(getCurrentMonthKeyLocal(), -11);
+  // 7) Selected month transactions (solo cuando selectedMonthKey queda fuera de la ventana reciente)
   const selectedMonthInsideRecentWindow =
-    uiMode === 'avanzado' && effectiveTab === 'mensual' && selectedMonthKey >= minRecentMonthKey;
+    effectiveTab === 'mensual' && selectedMonthKey >= effectiveMinRecentMonth;
 
   useEffect(() => {
     const needDirectMonthSub =
@@ -833,6 +897,24 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubGm();
     };
   }, [householdId, viewerUid, effectiveTab, repo]);
+
+  // 12a) Account movements (Cuenta común + Cuenta de ahorro) on Inicio, Mensual, Ahorros, or when modal is open
+  useEffect(() => {
+    const needed =
+      effectiveTab === 'inicio' ||
+      effectiveTab === 'mensual' ||
+      effectiveTab === 'ahorros' ||
+      contributionModalOpen;
+    if (!householdId || !viewerUid || !needed) {
+      setAccountMovements([]);
+      return;
+    }
+    const onErr = (e: Error) =>
+      setHouseholdError(
+        toUserFriendlyErrorMessage(e, 'No se pudieron cargar los movimientos de las cuentas.')
+      );
+    return repo.subscribeAccountMovements(householdId, setAccountMovements, onErr);
+  }, [householdId, viewerUid, effectiveTab, contributionModalOpen, repo]);
 
   // 12b) Monthly savings plans (exclusively when Ahorros tab is active — zero reads from Inicio)
   useEffect(() => {
@@ -982,6 +1064,7 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = useCallback(async () => {
     globalSearchSessionCache.clearAll();
     annualBalanceSessionCache.clearAll();
+    monthlyInsightsSessionCache.clearAll();
     clearAllLocalPendingCheckouts();
     setLocalPendingCheckout(null);
     setPendingShoppingCheckouts([]);
@@ -1002,6 +1085,7 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const enterDemoMode = useCallback(() => {
     globalSearchSessionCache.clearAll();
     annualBalanceSessionCache.clearAll();
+    monthlyInsightsSessionCache.clearAll();
     clearAllLocalPendingCheckouts();
     setLocalPendingCheckout(null);
     setMemberCategoryPreferences(null);
@@ -1013,6 +1097,7 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const exitDemoMode = useCallback(() => {
     globalSearchSessionCache.clearAll();
     annualBalanceSessionCache.clearAll();
+    monthlyInsightsSessionCache.clearAll();
     clearAllLocalPendingCheckouts();
     setLocalPendingCheckout(null);
     setPendingShoppingCheckouts([]);
@@ -1104,6 +1189,35 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setSelectedMonthKey(monthKey);
     setFocusMensualSection('cierre_guiado');
     setActiveTab('mensual');
+  }, []);
+
+  const navigateToMensualFromAskNido = useCallback((nav: PendingMensualNavigation) => {
+    if (nav.monthKey) {
+      setSelectedMonthKey(nav.monthKey);
+    }
+    setPendingMensualNavigation(nav);
+    setActiveTab('mensual');
+  }, []);
+
+  const clearPendingMensualNavigation = useCallback(() => {
+    setPendingMensualNavigation(null);
+  }, []);
+
+  const navigateToSavingsMovement = useCallback(
+    (movementId: string) => {
+      setPendingSavingsMovementFocusId(movementId);
+      setActiveTab('ahorros');
+    },
+    [setActiveTab]
+  );
+
+  const clearPendingSavingsMovementFocus = useCallback(() => {
+    setPendingSavingsMovementFocusId(null);
+  }, []);
+
+  // Limpieza segura y puntual de cachés/preferencias del modelo local experimental retirado
+  useEffect(() => {
+    void cleanupRetiredLocalModelArtifacts();
   }, []);
 
   const registerPendingShoppingCleanup = useCallback(
@@ -1483,6 +1597,12 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setSelectedMonthKey,
     focusMensualSection,
     clearFocusMensualSection,
+    pendingMensualNavigation,
+    navigateToMensualFromAskNido,
+    clearPendingMensualNavigation,
+    pendingSavingsMovementFocusId,
+    navigateToSavingsMovement,
+    clearPendingSavingsMovementFocus,
     openHabitualSetupInAvanzado,
     openGuidedMonthClose,
     uiMode,
@@ -1495,6 +1615,10 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
     quickExpenseOnSaved: quickExpenseOnSavedRef.current,
     openQuickExpenseWithPrefill,
     clearQuickExpensePrefill,
+    contributionModalOpen,
+    contributionModalOptions,
+    openContributionModal,
+    closeContributionModal,
     shoppingOpen,
     setShoppingOpen,
     openShoppingList,
@@ -1530,6 +1654,7 @@ export const NidoProvider: React.FC<{ children: React.ReactNode }> = ({ children
     goals,
     goalsLoaded,
     goalMovements,
+    accountMovements,
     savingsPlans,
     savingsPlansLoading,
     savingsPlansError,

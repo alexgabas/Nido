@@ -1,5 +1,6 @@
 import {
   COMMON_ACCOUNT_ID,
+  type AccountMovement,
   type GoalMovement,
   type HabitualSavingsPlan,
   type MonthlySavingsPlan,
@@ -7,7 +8,10 @@ import {
   type SavingsPlanAdjustmentKind,
   type SavingsPlanAllocation,
 } from '../types/nido';
-import type { CommonAccountRadarResult } from './commonAccountRadar';
+import type {
+  CommonAccountBreakdownItem,
+  CommonAccountRadarResult,
+} from './commonAccountRadar';
 import {
   clampSplitPct,
   computeGoalProgress,
@@ -774,10 +778,19 @@ export interface MonthlyHouseholdContributionsResult {
     total: number;
     shareA: number;
     shareB: number;
+    contributedTotal: number;
+    contributedA: number;
+    contributedB: number;
+    otherInflowsTotal: number;
+    pendingA: number;
+    pendingB: number;
     registeredCommonTotal: number;
     pendingCommonRecurringTotal: number;
     plannedVariableMarginTotal: number;
     hasCustomSplitOverrides: boolean;
+    breakdownItems: CommonAccountBreakdownItem[];
+    usesExpenseSplitRules: boolean;
+    hasMissingSalaryData: boolean;
   };
   // Bloque B — Ahorro del mes (separado de gastos, nunca mezclado como deuda)
   savings: {
@@ -791,6 +804,7 @@ export interface MonthlyHouseholdContributionsResult {
     contributedA: number;
     contributedB: number;
     contributedCommon: number;
+    otherInflowsTotal: number;
     withdrawnTotal: number;
     withdrawnA: number;
     withdrawnB: number;
@@ -802,8 +816,8 @@ export interface MonthlyHouseholdContributionsResult {
 
 /**
  * Calcula las dos cifras mensuales separadas («Cuánto pone cada uno»):
- * A) Aportación prevista para gastos de Cuenta común (reutilizando computeCommonAccountRadar)
- * B) Aportación prevista para ahorro (reutilizando el plan de ahorro activo y goalMovements del mes)
+ * A) Aportación prevista y aportada para gastos de Cuenta común (reutilizando computeCommonAccountRadar)
+ * B) Aportación prevista y aportada para ahorro (reutilizando el plan de ahorro activo y accountMovements o goalMovements)
  * Ambas reconcilian al céntimo exacto por separado (`shareA + shareB === total`),
  * nunca se fusionan en una única deuda ni en una transferencia obligatoria.
  */
@@ -813,42 +827,129 @@ export function computeMonthlyHouseholdContributions(params: {
   savingsEvaluation: MonthlySavingsPlanEvaluation;
   effectiveSplitPctA: number;
   goalMovements: readonly GoalMovement[];
+  accountMovements?: readonly AccountMovement[];
+  isSavingsAccountActive?: boolean;
   memberAUid: string;
   memberBUid: string;
 }): MonthlyHouseholdContributionsResult {
   const splitPctA = clampSplitPct(params.effectiveSplitPctA, 50);
   const splitPctB = Math.round((100 - splitPctA) * 10) / 10;
 
+  const accountMovs = params.accountMovements ?? [];
+
+  // Aportaciones reales a Cuenta común en el mes (separando «Otros» de aportaciones personales)
+  let expContributedTotalCents = 0;
+  let expContributedACents = 0;
+  let expContributedBCents = 0;
+  let expOtherInflowsCents = 0;
+  for (const m of accountMovs) {
+    if (m.account !== COMMON_ACCOUNT_ID || m.kind !== 'aportacion' || m.monthKey !== params.monthKey) {
+      continue;
+    }
+    const c = Math.max(0, toCents(Number(m.amount) || 0));
+    if (m.contributorOrigin === 'other') {
+      expOtherInflowsCents += c;
+    } else {
+      expContributedTotalCents += c;
+      if (params.memberAUid && m.contributorUid === params.memberAUid) {
+        expContributedACents += c;
+      } else if (params.memberBUid && m.contributorUid === params.memberBUid) {
+        expContributedBCents += c;
+      }
+    }
+  }
+  const expShareACents = Math.max(0, toCents(params.commonAccountRadar.monthlyShareA));
+  const expShareBCents = Math.max(0, toCents(params.commonAccountRadar.monthlyShareB));
+
   const savingsTargetCents = Math.max(0, toCents(params.savingsEvaluation.targetAmount));
   const savingsShareACents = Math.round((savingsTargetCents * splitPctA) / 100);
   const savingsShareBCents = savingsTargetCents - savingsShareACents;
 
+  let contributedTotalCents = 0;
   let contributedACents = 0;
   let contributedBCents = 0;
   let contributedCommonCents = 0;
+  let savingsOtherInflowsCents = 0;
+  let withdrawnTotalCents = 0;
   let withdrawnACents = 0;
   let withdrawnBCents = 0;
   let withdrawnCommonCents = 0;
 
-  for (const m of params.goalMovements) {
-    if (!m.date || m.date.slice(0, 7) !== params.monthKey) continue;
-    const rawCents = toCents(Number(m.amount) || 0);
-    if (rawCents > 0) {
-      if (params.memberAUid && m.by === params.memberAUid) {
-        contributedACents += rawCents;
-      } else if (params.memberBUid && m.by === params.memberBUid) {
-        contributedBCents += rawCents;
-      } else if (m.by === COMMON_ACCOUNT_ID) {
-        contributedCommonCents += rawCents;
+  const useUnifiedSavingsMovs = Boolean(params.isSavingsAccountActive);
+
+  if (useUnifiedSavingsMovs) {
+    for (const m of accountMovs) {
+      if (m.account !== 'ahorro' || m.monthKey !== params.monthKey) continue;
+      const c = Math.max(0, toCents(Number(m.amount) || 0));
+      if (c <= 0) continue;
+      if (m.kind === 'aportacion') {
+        if (m.contributorOrigin === 'other') {
+          savingsOtherInflowsCents += c;
+        } else {
+          contributedTotalCents += c;
+          if (params.memberAUid && m.contributorUid === params.memberAUid) {
+            contributedACents += c;
+          } else if (params.memberBUid && m.contributorUid === params.memberBUid) {
+            contributedBCents += c;
+          }
+        }
+      } else if (m.kind === 'retirada') {
+        withdrawnTotalCents += c;
+        if (params.memberAUid && m.contributorUid === params.memberAUid) {
+          withdrawnACents += c;
+        } else if (params.memberBUid && m.contributorUid === params.memberBUid) {
+          withdrawnBCents += c;
+        }
       }
-    } else if (rawCents < 0) {
-      const absCents = Math.abs(rawCents);
-      if (params.memberAUid && m.by === params.memberAUid) {
-        withdrawnACents += absCents;
-      } else if (params.memberBUid && m.by === params.memberBUid) {
-        withdrawnBCents += absCents;
-      } else if (m.by === COMMON_ACCOUNT_ID) {
-        withdrawnCommonCents += absCents;
+    }
+  } else {
+    contributedTotalCents = toCents(params.savingsEvaluation.totalContributedAll);
+    withdrawnTotalCents = toCents(params.savingsEvaluation.totalWithdrawnAll);
+    for (const m of params.goalMovements) {
+      if (!m.date || m.date.slice(0, 7) !== params.monthKey) continue;
+      const rawCents = toCents(Number(m.amount) || 0);
+      if (rawCents > 0) {
+        if (params.memberAUid && m.by === params.memberAUid) {
+          contributedACents += rawCents;
+        } else if (params.memberBUid && m.by === params.memberBUid) {
+          contributedBCents += rawCents;
+        } else if (m.by === COMMON_ACCOUNT_ID) {
+          contributedCommonCents += rawCents;
+        }
+      } else if (rawCents < 0) {
+        const absCents = Math.abs(rawCents);
+        if (params.memberAUid && m.by === params.memberAUid) {
+          withdrawnACents += absCents;
+        } else if (params.memberBUid && m.by === params.memberBUid) {
+          withdrawnBCents += absCents;
+        } else if (m.by === COMMON_ACCOUNT_ID) {
+          withdrawnCommonCents += absCents;
+        }
+      }
+    }
+    // También sumar aportaciones directas a Cuenta de ahorro si se registraron antes de activar el saldo inicial
+    for (const m of accountMovs) {
+      if (m.account !== 'ahorro' || m.monthKey !== params.monthKey) continue;
+      const c = Math.max(0, toCents(Number(m.amount) || 0));
+      if (c <= 0) continue;
+      if (m.kind === 'aportacion') {
+        if (m.contributorOrigin === 'other') {
+          savingsOtherInflowsCents += c;
+        } else {
+          contributedTotalCents += c;
+          if (params.memberAUid && m.contributorUid === params.memberAUid) {
+            contributedACents += c;
+          } else if (params.memberBUid && m.contributorUid === params.memberBUid) {
+            contributedBCents += c;
+          }
+        }
+      } else if (m.kind === 'retirada') {
+        withdrawnTotalCents += c;
+        if (params.memberAUid && m.contributorUid === params.memberAUid) {
+          withdrawnACents += c;
+        } else if (params.memberBUid && m.contributorUid === params.memberBUid) {
+          withdrawnBCents += c;
+        }
       }
     }
   }
@@ -861,10 +962,19 @@ export function computeMonthlyHouseholdContributions(params: {
       total: params.commonAccountRadar.totalMonthlyNeed,
       shareA: params.commonAccountRadar.monthlyShareA,
       shareB: params.commonAccountRadar.monthlyShareB,
+      contributedTotal: fromCents(expContributedTotalCents),
+      contributedA: fromCents(expContributedACents),
+      contributedB: fromCents(expContributedBCents),
+      otherInflowsTotal: fromCents(expOtherInflowsCents),
+      pendingA: fromCents(Math.max(0, expShareACents - expContributedACents)),
+      pendingB: fromCents(Math.max(0, expShareBCents - expContributedBCents)),
       registeredCommonTotal: params.commonAccountRadar.registeredCommonTotal,
       pendingCommonRecurringTotal: params.commonAccountRadar.pendingCommonRecurringTotal,
       plannedVariableMarginTotal: params.commonAccountRadar.plannedVariableMarginTotal,
       hasCustomSplitOverrides: params.commonAccountRadar.hasCustomSplitOverrides,
+      breakdownItems: params.commonAccountRadar.breakdownItems,
+      usesExpenseSplitRules: params.commonAccountRadar.usesExpenseSplitRules,
+      hasMissingSalaryData: params.commonAccountRadar.hasMissingSalaryData,
     },
     savings: {
       planSource: params.savingsEvaluation.planSource,
@@ -873,11 +983,12 @@ export function computeMonthlyHouseholdContributions(params: {
       shareB: fromCents(savingsShareBCents),
       assignedTotal: params.savingsEvaluation.totalAssigned,
       unassignedAmount: params.savingsEvaluation.unassignedAmount,
-      contributedTotal: params.savingsEvaluation.totalContributedAll,
+      contributedTotal: fromCents(contributedTotalCents),
       contributedA: fromCents(contributedACents),
       contributedB: fromCents(contributedBCents),
       contributedCommon: fromCents(contributedCommonCents),
-      withdrawnTotal: params.savingsEvaluation.totalWithdrawnAll,
+      otherInflowsTotal: fromCents(savingsOtherInflowsCents),
+      withdrawnTotal: fromCents(withdrawnTotalCents),
       withdrawnA: fromCents(withdrawnACents),
       withdrawnB: fromCents(withdrawnBCents),
       withdrawnCommon: fromCents(withdrawnCommonCents),

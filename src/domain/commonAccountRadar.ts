@@ -2,11 +2,19 @@ import {
   COMMON_ACCOUNT_ID,
   type CommonAccountManualBalance,
   type ExpenseCategory,
+  type HouseholdExpenseSplitRules,
+  type HouseholdIncomeConfig,
+  type HouseholdSettings,
   type MonthlyBudget,
   type RecurringExpense,
   type Transaction,
 } from '../types/nido';
 import { buildCategoryRegistry, type CategoryRegistry } from './categories';
+import {
+  formatSplitPair,
+  resolveExpenseSplit,
+  type ResolvedExpenseSplitSource,
+} from './expenseSplitRules';
 import {
   clampSplitPct,
   getTodayLocalISO,
@@ -34,6 +42,9 @@ export interface CommonAccountScheduledItem {
   recurringId: string | null;
   splitPctA: number;
   hasSplitOverride: boolean;
+  ruleLabel: string;
+  ruleSource: ResolvedExpenseSplitSource | 'saved_transaction';
+  missingSalaryData: boolean;
 }
 
 export interface CommonAccountPlannedVariableRow {
@@ -51,6 +62,34 @@ export interface CommonAccountPlannedVariableRow {
   unconsumedVariableMargin: number;
   /** Total asignado a Cuenta común en esta categoría = registeredCommon + pendingCommon + unconsumedVariableMargin. */
   categoryCommonTotal: number;
+  /** Porcentaje A aplicado al margen variable restante de esta categoría. */
+  splitPctA: number;
+  ruleLabel: string;
+  ruleSource: ResolvedExpenseSplitSource;
+  missingSalaryData: boolean;
+}
+
+export type CommonAccountBreakdownKind =
+  | 'registered'
+  | 'pending_recurring'
+  | 'planned_variable';
+
+export interface CommonAccountBreakdownItem {
+  id: string;
+  kind: CommonAccountBreakdownKind;
+  concept: string;
+  category: ExpenseCategory;
+  categoryLabel: string;
+  categoryColor: string;
+  amount: number;
+  splitPctA: number;
+  shareA: number;
+  shareB: number;
+  ruleLabel: string;
+  ruleSource: ResolvedExpenseSplitSource | 'saved_transaction';
+  missingSalaryData: boolean;
+  dueDate?: string;
+  recurringId?: string | null;
 }
 
 export interface CommonAccountRadarResult {
@@ -83,6 +122,12 @@ export interface CommonAccountRadarResult {
   /** Aportación orientativa mensual de cada miembro (reconciliada al céntimo: monthlyShareA + monthlyShareB === totalMonthlyNeed). */
   monthlyShareA: number;
   monthlyShareB: number;
+  /** Desglose partida por partida reconciliado al céntimo exacto con monthlyShareA / monthlyShareB. */
+  breakdownItems: CommonAccountBreakdownItem[];
+  /** True si el hogar tiene reglas de reparto de gastos activas o alguna plantilla con splitRule. */
+  usesExpenseSplitRules: boolean;
+  /** True si alguna partida prevista pide «Según salarios» pero no hay ingresos configurados. */
+  hasMissingSalaryData: boolean;
   /** Próximos 5 días (desde referenceDate hasta referenceDate + 5 días). */
   next5DaysItems: CommonAccountScheduledItem[];
   next5DaysTotal: number;
@@ -96,7 +141,7 @@ export interface CommonAccountRadarResult {
   orientativeShareB: number;
   /** Porcentaje base del hogar aplicado por defecto. */
   defaultSplitPctA: number;
-  /** True si algún movimiento o plantilla de Cuenta común usa un reparto distinto al del hogar. */
+  /** True si algún movimiento, plantilla o categoría de Cuenta común usa un reparto distinto al del hogar. */
   hasCustomSplitOverrides: boolean;
   /** Saldo manual compartido con fecha de referencia (null si no se ha introducido). */
   manualBalance: CommonAccountManualBalance | null;
@@ -126,6 +171,12 @@ export interface CommonAccountRadarOptions {
   plannedCommonCategoryIds?: readonly string[];
   /** Registro de categorías para etiquetas/colores de personalizadas y archivadas. */
   categoryRegistry?: CategoryRegistry;
+  /** Reglas de reparto de gastos del hogar (por categoría y general). */
+  expenseSplitRules?: HouseholdExpenseSplitRules | null;
+  /** Configuración de ingresos del hogar (para calcular «Según salarios»). */
+  settings?: Pick<HouseholdSettings, 'incomeA' | 'incomeB'> | null;
+  /** Desglose de ingresos del hogar (Rápido / Detallado) para «Según salarios». */
+  incomeConfig?: HouseholdIncomeConfig | null;
 }
 
 /**
@@ -250,6 +301,12 @@ export function computeCommonAccountRadar(
     if (tx.recurringId) linkedRecurringIds.add(tx.recurringId);
   }
 
+  const expenseSplitRules = options?.expenseSplitRules ?? null;
+  const settings = options?.settings ?? null;
+  const incomeConfig = options?.incomeConfig ?? null;
+  let usesExpenseSplitRules = Boolean(expenseSplitRules);
+  let hasMissingSalaryData = false;
+
   // 2. Gastos compartidos pagados desde Cuenta común
   const commonTxs = sharedMonthTxs.filter((t) => t.paidBy === COMMON_ACCOUNT_ID);
   const registeredCommonTotal = roundCents(commonTxs.reduce((s, t) => s + t.amount, 0));
@@ -264,9 +321,11 @@ export function computeCommonAccountRadar(
   for (const tx of commonTxs) {
     const cents = Math.round(roundCents(tx.amount) * 100);
     const txSplit = clampSplitPct(tx.splitPctA, safeDefaultSplit);
-    if (Math.abs(txSplit - safeDefaultSplit) > 0.001) {
+    const isDiffFromDefault = Math.abs(txSplit - safeDefaultSplit) > 0.001;
+    if (isDiffFromDefault) {
       hasCustomSplitOverrides = true;
     }
+    const txRuleLabel = `Guardado (${formatSplitPair(txSplit)})`;
     if (tx.date <= referenceDate) {
       registeredToDateCents += cents;
       registeredToDateCount += 1;
@@ -282,7 +341,10 @@ export function computeCommonAccountRadar(
         isFromRecurring: Boolean(tx.recurringId),
         recurringId: tx.recurringId ?? null,
         splitPctA: txSplit,
-        hasSplitOverride: Math.abs(txSplit - safeDefaultSplit) > 0.001,
+        hasSplitOverride: isDiffFromDefault,
+        ruleLabel: txRuleLabel,
+        ruleSource: 'saved_transaction',
+        missingSalaryData: false,
       });
     }
   }
@@ -311,11 +373,26 @@ export function computeCommonAccountRadar(
     );
 
     const dueDate = getRecurringDueDateForMonth(rec, monthKey);
-    const hasOverride = rec.splitOverride !== null && rec.splitOverride !== undefined;
-    const splitPctA = hasOverride
-      ? clampSplitPct(rec.splitOverride, safeDefaultSplit)
-      : safeDefaultSplit;
-    if (hasOverride && Math.abs(splitPctA - safeDefaultSplit) > 0.001) {
+    const resolvedSplit = resolveExpenseSplit({
+      categoryId: rec.category,
+      recurring: rec,
+      expenseSplitRules,
+      settings,
+      incomeConfig,
+      fallbackHouseholdSplitPctA: safeDefaultSplit,
+    });
+    if (rec.splitRule === 'equal' || rec.splitRule === 'income') {
+      usesExpenseSplitRules = true;
+    }
+    if (resolvedSplit.missingSalaryData && amountCents > 0) {
+      hasMissingSalaryData = true;
+    }
+    const hasOverride =
+      (rec.splitOverride !== null && rec.splitOverride !== undefined) ||
+      rec.splitRule === 'equal' ||
+      rec.splitRule === 'income' ||
+      Math.abs(resolvedSplit.splitPctA - safeDefaultSplit) > 0.001;
+    if (Math.abs(resolvedSplit.splitPctA - safeDefaultSplit) > 0.001) {
       hasCustomSplitOverrides = true;
     }
 
@@ -328,8 +405,11 @@ export function computeCommonAccountRadar(
       daysUntil: localDaysBetween(referenceDate, dueDate),
       isFromRecurring: true,
       recurringId: rec.id,
-      splitPctA,
+      splitPctA: resolvedSplit.splitPctA,
       hasSplitOverride: hasOverride,
+      ruleLabel: resolvedSplit.shortLabel,
+      ruleSource: resolvedSplit.source,
+      missingSalaryData: resolvedSplit.missingSalaryData,
     });
   }
 
@@ -396,6 +476,23 @@ export function computeCommonAccountRadar(
       ? Math.max(0, budgetCents - (regAllCents + pendAllCents))
       : 0;
 
+    const catSplit = resolveExpenseSplit({
+      categoryId: catId,
+      expenseSplitRules,
+      settings,
+      incomeConfig,
+      fallbackHouseholdSplitPctA: safeDefaultSplit,
+    });
+
+    if (unconsumedMarginCents > 0) {
+      if (Math.abs(catSplit.splitPctA - safeDefaultSplit) > 0.001) {
+        hasCustomSplitOverrides = true;
+      }
+      if (catSplit.missingSalaryData) {
+        hasMissingSalaryData = true;
+      }
+    }
+
     plannedVariableMarginTotalCents += unconsumedMarginCents;
 
     plannedVariableRows.push({
@@ -411,6 +508,10 @@ export function computeCommonAccountRadar(
       pendingIndividual: pendIndCents / 100,
       unconsumedVariableMargin: unconsumedMarginCents / 100,
       categoryCommonTotal: (regCommonCents + pendCommonCents + unconsumedMarginCents) / 100,
+      splitPctA: catSplit.splitPctA,
+      ruleLabel: catSplit.shortLabel,
+      ruleSource: catSplit.source,
+      missingSalaryData: catSplit.missingSalaryData,
     });
   }
 
@@ -438,30 +539,163 @@ export function computeCommonAccountRadar(
     next5DaysTotal + restOfMonthTotal + plannedVariableMarginTotal
   );
 
-  // 7. Reparto orientativo exacto al céntimo
-  const monthlyShareInputs: Array<{ amount: number; splitPctA: number }> = [
-    ...commonTxs.map((t) => ({
-      amount: t.amount,
-      splitPctA: clampSplitPct(t.splitPctA, safeDefaultSplit),
-    })),
-    ...pendingCommonRecurringItems.map((it) => ({
-      amount: it.amount,
-      splitPctA: it.splitPctA,
-    })),
-    ...(plannedVariableMarginTotal > 0
-      ? [{ amount: plannedVariableMarginTotal, splitPctA: safeDefaultSplit }]
-      : []),
-  ];
+  // 7. Reparto orientativo exacto al céntimo (partida por partida + reconciliación exacta)
+  interface RawBreakdownEntry {
+    id: string;
+    kind: CommonAccountBreakdownKind;
+    concept: string;
+    category: ExpenseCategory;
+    categoryLabel: string;
+    categoryColor: string;
+    amountCents: number;
+    splitPctA: number;
+    ruleLabel: string;
+    ruleSource: ResolvedExpenseSplitSource | 'saved_transaction';
+    missingSalaryData: boolean;
+    dueDate?: string;
+    recurringId?: string | null;
+  }
+
+  const rawBreakdownEntries: RawBreakdownEntry[] = [];
+
+  const sortedCommonTxs = [...commonTxs].sort(
+    (a, b) => a.date.localeCompare(b.date) || a.concept.localeCompare(b.concept, 'es')
+  );
+  for (const tx of sortedCommonTxs) {
+    const amountCents = Math.round(roundCents(Math.max(0, tx.amount)) * 100);
+    if (amountCents <= 0) continue;
+    const txSplit = clampSplitPct(tx.splitPctA, safeDefaultSplit);
+    const meta = registry.getMeta(tx.category);
+    rawBreakdownEntries.push({
+      id: `tx_${tx.id}`,
+      kind: 'registered',
+      concept: tx.concept,
+      category: tx.category,
+      categoryLabel: meta.label,
+      categoryColor: meta.color,
+      amountCents,
+      splitPctA: txSplit,
+      ruleLabel: `Guardado (${formatSplitPair(txSplit)})`,
+      ruleSource: 'saved_transaction',
+      missingSalaryData: false,
+      dueDate: tx.date,
+      recurringId: tx.recurringId ?? null,
+    });
+  }
+
+  for (const item of pendingCommonRecurringItems) {
+    const amountCents = Math.round(roundCents(Math.max(0, item.amount)) * 100);
+    if (amountCents <= 0) continue;
+    const meta = registry.getMeta(item.category);
+    rawBreakdownEntries.push({
+      id: item.id,
+      kind: 'pending_recurring',
+      concept: item.concept,
+      category: item.category,
+      categoryLabel: meta.label,
+      categoryColor: meta.color,
+      amountCents,
+      splitPctA: item.splitPctA,
+      ruleLabel: item.ruleLabel,
+      ruleSource: item.ruleSource,
+      missingSalaryData: item.missingSalaryData,
+      dueDate: item.dueDate,
+      recurringId: item.recurringId,
+    });
+  }
+
+  for (const row of plannedVariableRows) {
+    const amountCents = Math.round(roundCents(Math.max(0, row.unconsumedVariableMargin)) * 100);
+    if (amountCents <= 0) continue;
+    rawBreakdownEntries.push({
+      id: `var_${row.categoryId}_${monthKey}`,
+      kind: 'planned_variable',
+      concept: `Margen presupuestado · ${row.label}`,
+      category: row.categoryId,
+      categoryLabel: row.label,
+      categoryColor: row.color,
+      amountCents,
+      splitPctA: row.splitPctA,
+      ruleLabel: row.ruleLabel,
+      ruleSource: row.ruleSource,
+      missingSalaryData: row.missingSalaryData,
+    });
+  }
+
+  const monthlyShareInputs = rawBreakdownEntries.map((entry) => ({
+    amount: entry.amountCents / 100,
+    splitPctA: entry.splitPctA,
+  }));
   const monthlyShares = allocateExactMemberShares(monthlyShareInputs, safeDefaultSplit);
+
+  // Reconciliación Hamilton (mayor resto) para que sum(item.shareA) === monthlyShareA al céntimo
+  const targetShareACents = Math.round(monthlyShares.shareA * 100);
+  const floorAllocations = rawBreakdownEntries.map((entry, idx) => {
+    const exactA = (entry.amountCents * clampSplitPct(entry.splitPctA, safeDefaultSplit)) / 100;
+    const floorA = Math.max(0, Math.min(entry.amountCents, Math.floor(exactA)));
+    return {
+      idx,
+      floorA,
+      remainder: exactA - floorA,
+      maxExtra: entry.amountCents - floorA,
+    };
+  });
+  let assignedFloorACents = floorAllocations.reduce((s, x) => s + x.floorA, 0);
+  const shareACentsByIdx = floorAllocations.map((x) => x.floorA);
+
+  if (assignedFloorACents < targetShareACents) {
+    const need = targetShareACents - assignedFloorACents;
+    const candidates = [...floorAllocations]
+      .filter((x) => x.maxExtra > 0)
+      .sort((a, b) => b.remainder - a.remainder || a.idx - b.idx);
+    for (let i = 0; i < need && i < candidates.length; i += 1) {
+      shareACentsByIdx[candidates[i].idx] += 1;
+      assignedFloorACents += 1;
+    }
+  } else if (assignedFloorACents > targetShareACents) {
+    const excess = assignedFloorACents - targetShareACents;
+    const candidates = [...floorAllocations]
+      .filter((x) => x.floorA > 0)
+      .sort((a, b) => a.remainder - b.remainder || a.idx - b.idx);
+    for (let i = 0; i < excess && i < candidates.length; i += 1) {
+      shareACentsByIdx[candidates[i].idx] -= 1;
+      assignedFloorACents -= 1;
+    }
+  }
+
+  const breakdownItems: CommonAccountBreakdownItem[] = rawBreakdownEntries.map((entry, idx) => {
+    const itemShareACents = shareACentsByIdx[idx];
+    const itemShareBCents = entry.amountCents - itemShareACents;
+    return {
+      id: entry.id,
+      kind: entry.kind,
+      concept: entry.concept,
+      category: entry.category,
+      categoryLabel: entry.categoryLabel,
+      categoryColor: entry.categoryColor,
+      amount: entry.amountCents / 100,
+      splitPctA: entry.splitPctA,
+      shareA: itemShareACents / 100,
+      shareB: itemShareBCents / 100,
+      ruleLabel: entry.ruleLabel,
+      ruleSource: entry.ruleSource,
+      missingSalaryData: entry.missingSalaryData,
+      ...(entry.dueDate ? { dueDate: entry.dueDate } : {}),
+      ...(entry.recurringId !== undefined ? { recurringId: entry.recurringId } : {}),
+    };
+  });
 
   const remainingShareInputs: Array<{ amount: number; splitPctA: number }> = [
     ...upcomingScheduled.map((it) => ({
       amount: it.amount,
       splitPctA: it.splitPctA,
     })),
-    ...(plannedVariableMarginTotal > 0
-      ? [{ amount: plannedVariableMarginTotal, splitPctA: safeDefaultSplit }]
-      : []),
+    ...plannedVariableRows
+      .filter((row) => row.unconsumedVariableMargin > 0)
+      .map((row) => ({
+        amount: row.unconsumedVariableMargin,
+        splitPctA: row.splitPctA,
+      })),
   ];
   const remainingShares = allocateExactMemberShares(remainingShareInputs, safeDefaultSplit);
 
@@ -513,6 +747,9 @@ export function computeCommonAccountRadar(
     totalMonthlyNeed,
     monthlyShareA: monthlyShares.shareA,
     monthlyShareB: monthlyShares.shareB,
+    breakdownItems,
+    usesExpenseSplitRules,
+    hasMissingSalaryData,
     next5DaysItems,
     next5DaysTotal,
     restOfMonthItems,

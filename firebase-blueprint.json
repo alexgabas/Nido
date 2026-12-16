@@ -85,6 +85,22 @@
           "required": ["memberA", "memberB", "updatedBy", "updatedAt"],
           "additionalProperties": false
         },
+        "expenseSplitRules": {
+          "type": ["object", "null"],
+          "description": "Optional shared household expense split rules with a general default rule ('equal' | 'income') and per-category exceptions keyed by stable category ID.",
+          "properties": {
+            "defaultRule": { "type": "string", "enum": ["equal", "income"] },
+            "byCategory": {
+              "type": "object",
+              "description": "Map of category IDs (system or custom cat_*) to 'equal' or 'income' (max 80 entries).",
+              "additionalProperties": { "type": "string", "enum": ["equal", "income"] }
+            },
+            "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "updatedAt": { "type": "string", "minLength": 1, "maxLength": 64 }
+          },
+          "required": ["defaultRule", "byCategory", "updatedBy", "updatedAt"],
+          "additionalProperties": false
+        },
         "habitualSavingsPlan": {
           "type": ["object", "null"],
           "description": "Optional recurring household habitual savings plan with manual monthly target and goal priority order.",
@@ -161,6 +177,32 @@
             "updatedAt": { "type": "string", "minLength": 1, "maxLength": 64 }
           },
           "required": ["amount", "referenceDate", "updatedBy", "updatedAt"],
+          "additionalProperties": false
+        },
+        "commonAccountOpeningBalance": {
+          "type": ["object", "null"],
+          "description": "Explicit opening balance and reference date for the Common Account calculated balance.",
+          "properties": {
+            "amount": { "type": "number", "minimum": 0 },
+            "referenceDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+            "sameDayPolicy": { "type": "string", "enum": ["included_in_opening", "count_after_opening"] },
+            "configuredBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "configuredAt": { "type": "string", "minLength": 1, "maxLength": 64 }
+          },
+          "required": ["amount", "referenceDate", "sameDayPolicy", "configuredBy", "configuredAt"],
+          "additionalProperties": false
+        },
+        "savingsAccountOpeningBalance": {
+          "type": ["object", "null"],
+          "description": "Explicit opening balance and reference date for the unified shared Savings Account.",
+          "properties": {
+            "amount": { "type": "number", "minimum": 0 },
+            "referenceDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+            "sameDayPolicy": { "type": "string", "enum": ["included_in_opening", "count_after_opening"] },
+            "configuredBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "configuredAt": { "type": "string", "minLength": 1, "maxLength": 64 }
+          },
+          "required": ["amount", "referenceDate", "sameDayPolicy", "configuredBy", "configuredAt"],
           "additionalProperties": false
         },
         "mudanzaCompleted": {
@@ -452,6 +494,11 @@
             "maxLength": 7
           }
         },
+        "splitRule": {
+          "type": ["string", "null"],
+          "enum": ["category", "equal", "income", null],
+          "description": "Optional recurring split rule overriding the category rule ('category' follows category, 'equal' = 50/50, 'income' = proportional to salaries)."
+        },
         "splitOverride": {
           "type": "number"
         },
@@ -533,6 +580,10 @@
         "notes": {
           "type": "string",
           "maxLength": 500
+        },
+        "chargeConfirmed": {
+          "type": "boolean",
+          "description": "Optional explicit charge confirmation flag for scheduled recurring bills (false = awaiting confirmation, true or omitted = charged)."
         },
         "createdAt": {
           "type": "string",
@@ -1099,6 +1150,31 @@
         }
       },
       "required": ["monthKey", "targetAmount", "allocations", "updatedBy", "updatedAt"]
+    },
+    "AccountMovement": {
+      "title": "AccountMovement",
+      "description": "Real contributions or withdrawals recorded on the shared Common Account or Savings Account.",
+      "type": "object",
+      "properties": {
+        "account": { "type": "string", "enum": ["cuenta_comun", "ahorro"] },
+        "kind": { "type": "string", "enum": ["aportacion", "retirada"] },
+        "amount": { "type": "number", "exclusiveMinimum": 0 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "monthKey": { "type": "string", "pattern": "^\\d{4}-\\d{2}$" },
+        "contributorOrigin": {
+          "type": "string",
+          "enum": ["member", "other"],
+          "description": "Explicit origin: 'member' (default when omitted) or 'other' (third-party inflow with empty contributorUid, aportacion only)."
+        },
+        "contributorUid": { "type": "string", "maxLength": 128 },
+        "recordedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["account", "kind", "amount", "date", "monthKey", "contributorUid", "recordedByUid", "note", "createdAt"],
+      "additionalProperties": false
     }
   },
   "firestore": {
@@ -1165,6 +1241,10 @@
     "/households/{hid}/goalMovements/{id}": {
       "schema": { "$ref": "#/entities/GoalMovement" },
       "description": "Deposits and withdrawals on savings goals."
+    },
+    "/households/{hid}/accountMovements/{id}": {
+      "schema": { "$ref": "#/entities/AccountMovement" },
+      "description": "Shared account contributions and withdrawals for Common Account and Savings Account."
     },
     "/households/{hid}/savingsPlans/{monthKey}": {
       "schema": { "$ref": "#/entities/MonthlySavingsPlan" },

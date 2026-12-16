@@ -1,5 +1,7 @@
 import React from 'react';
 import { AlertCircle, CalendarClock, CalendarPlus, Pencil, Plus, Trash2 } from 'lucide-react';
+import { useNido } from '../../context/NidoContext';
+import { resolveExpenseSplit } from '../../domain/expenseSplitRules';
 import {
   formatEUR,
   formatMonthLabelES,
@@ -12,7 +14,7 @@ import {
   isValidMonthKey,
   partitionRecurringTemplates,
 } from '../../domain/recurrence';
-import { COMMON_ACCOUNT_ID, type RecurringExpense } from '../../types/nido';
+import type { RecurringExpense } from '../../types/nido';
 import { CategoryTag } from '../CategoryTag';
 
 interface RecurringTemplatesSectionProps {
@@ -34,6 +36,7 @@ export const RecurringTemplatesSection: React.FC<RecurringTemplatesSectionProps>
   onOpenIcsModal,
   onDeleteRequest,
 }) => {
+  const { household, effectiveSplitPctA } = useNido();
   const {
     activeTemplates,
     pendingTemplates,
@@ -132,6 +135,14 @@ export const RecurringTemplatesSection: React.FC<RecurringTemplatesSectionProps>
                 {activeTemplates.map((rec) => {
                   const equiv = monthlyEquivalent(rec.amount, rec.frequency);
                   const missingRef = isRecurringMissingStartMonth(rec);
+                  const resolvedSplit = resolveExpenseSplit({
+                    categoryId: rec.category,
+                    recurring: rec,
+                    expenseSplitRules: household?.expenseSplitRules,
+                    settings: household?.settings,
+                    incomeConfig: household?.incomeConfig,
+                    fallbackHouseholdSplitPctA: effectiveSplitPctA,
+                  });
                   return (
                     <li
                       key={rec.id}
@@ -162,11 +173,7 @@ export const RecurringTemplatesSection: React.FC<RecurringTemplatesSectionProps>
                           {rec.startMonth && isValidMonthKey(rec.startMonth)
                             ? ` · Base: ${formatMonthLabelES(rec.startMonth)}`
                             : ''}
-                          {rec.splitOverride !== null &&
-                          rec.splitOverride !== undefined &&
-                          rec.paidByDefault !== COMMON_ACCOUNT_ID
-                            ? ` · Reparto ${rec.splitOverride}/${Math.round((100 - rec.splitOverride) * 10) / 10}%`
-                            : ''}
+                          {` · ${resolvedSplit.shortLabel}`}
                         </p>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">

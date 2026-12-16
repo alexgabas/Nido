@@ -28,6 +28,7 @@ export const MAX_LENGTHS = {
   checkoutId: 48,
   shoppingTemplateName: 80,
   shoppingOverrideKey: 64,
+  accountMovementId: 48,
 } as const;
 
 export interface HouseholdSettings {
@@ -78,6 +79,16 @@ export interface HouseholdIncomeConfig {
 export interface HabitualSavingsPlan {
   monthlyAmount: number; // >= 0, importe mensual elegido manualmente
   priorityGoalIds: string[]; // orden de prioridad de metas (llenado por orden)
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export type ExpenseSplitRuleType = 'equal' | 'income';
+export type RecurringSplitRule = 'category' | 'equal' | 'income';
+
+export interface HouseholdExpenseSplitRules {
+  defaultRule: ExpenseSplitRuleType;
+  byCategory: Record<string, ExpenseSplitRuleType>;
   updatedBy: string;
   updatedAt: string;
 }
@@ -141,6 +152,40 @@ export interface CommonAccountManualBalance {
   updatedAt: string; // ISO string
 }
 
+export type AccountSameDayPolicy = 'included_in_opening' | 'count_after_opening';
+
+export interface AccountOpeningBalance {
+  amount: number; // >= 0
+  referenceDate: string; // YYYY-MM-DD (hora local)
+  sameDayPolicy: AccountSameDayPolicy;
+  configuredBy: string; // member uid
+  configuredAt: string; // ISO string
+}
+
+export type AccountMovementAccount = 'cuenta_comun' | 'ahorro';
+export type AccountMovementKind = 'aportacion' | 'retirada';
+export type AccountMovementOrigin = 'member' | 'other';
+
+export interface AccountMovement {
+  id: string; // amv_<ts>_<rand>
+  account: AccountMovementAccount;
+  kind: AccountMovementKind;
+  amount: number; // > 0
+  date: string; // YYYY-MM-DD
+  monthKey: string; // YYYY-MM derivado de date
+  /** Origen explícito: 'member' (por defecto en registros previos) u 'other' (ingresos de terceros). */
+  contributorOrigin?: AccountMovementOrigin;
+  contributorUid: string; // uid del miembro que realiza la aportación/retirada, o '' cuando contributorOrigin === 'other'
+  recordedByUid: string; // miembro autenticado que lo registra
+  note: string; // <= 240
+  createdAt: string;
+  /** Miembro del hogar que realizó la última corrección (sin sobrescribir recordedByUid ni createdAt). */
+  updatedByUid?: string;
+  updatedAt?: string;
+  /** Solo en memoria desde metadatos locales de Firestore; nunca se persiste ni exporta. */
+  pendingSync?: boolean;
+}
+
 export interface Household {
   id: string;
   name: string;
@@ -148,11 +193,14 @@ export interface Household {
   inviteCode: string;
   settings: HouseholdSettings;
   incomeConfig?: HouseholdIncomeConfig | null;
+  expenseSplitRules?: HouseholdExpenseSplitRules | null;
   habitualSavingsPlan?: HabitualSavingsPlan | null;
   csvKeywords?: CsvCategoryKeywords;
   categoryColors?: CategoryColorMap;
   commonAccountPlannedCategories?: string[];
   commonAccountManualBalance?: CommonAccountManualBalance | null;
+  commonAccountOpeningBalance?: AccountOpeningBalance | null;
+  savingsAccountOpeningBalance?: AccountOpeningBalance | null;
   mudanzaCompleted?: boolean;
   mudanzaCompletedAt?: string | null;
   mudanzaCompletedBy?: string | null;
@@ -274,6 +322,7 @@ export interface RecurringExpense {
   dayOfMonth: number;
   startMonth?: string; // '' or 'YYYY-MM'
   skippedMonths?: string[]; // Meses 'YYYY-MM' donde esta plantilla no se produjo (sin desactivarla)
+  splitRule?: RecurringSplitRule | null;
   splitOverride: number | null;
   paidByDefault: string; // uid | 'cuenta_comun'
   active: boolean;
@@ -303,6 +352,8 @@ export interface Transaction {
   isPrivate: boolean;
   createdBy: string; // creator uid
   notes: string;
+  /** Solo presente como `false` en recibos programados generados pendientes de confirmar su cargo bancario. `true` o ausente = cargado. */
+  chargeConfirmed?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -491,6 +542,7 @@ export interface NidoBackupV1 {
   householdName: string;
   settings: HouseholdSettings;
   incomeConfig?: HouseholdIncomeConfig | null;
+  expenseSplitRules?: HouseholdExpenseSplitRules | null;
   habitualSavingsPlan?: HabitualSavingsPlan | null;
   mudanzaCompleted?: boolean;
   mudanzaCompletedAt?: string | null;
@@ -499,6 +551,8 @@ export interface NidoBackupV1 {
   categoryColors?: CategoryColorMap;
   commonAccountPlannedCategories?: string[];
   commonAccountManualBalance?: CommonAccountManualBalance | null;
+  commonAccountOpeningBalance?: AccountOpeningBalance | null;
+  savingsAccountOpeningBalance?: AccountOpeningBalance | null;
   customCategories?: Omit<CustomCategory, 'createdAt' | 'updatedAt'>[];
   categoryBudgets?: Omit<CategoryBudgetLimit, 'updatedAt'>[];
   initialCosts: Omit<InitialCost, 'createdAt' | 'updatedAt'>[];
@@ -510,6 +564,7 @@ export interface NidoBackupV1 {
   monthClosures: Omit<MonthClosure, 'closedAt'>[];
   goals: Omit<SavingsGoal, 'createdAt' | 'updatedAt'>[];
   goalMovements: Omit<GoalMovement, 'createdAt'>[];
+  accountMovements?: Omit<AccountMovement, 'createdAt' | 'updatedAt' | 'pendingSync'>[];
   savingsPlans?: Omit<MonthlySavingsPlan, 'updatedAt'>[];
   shopping?: Omit<ShoppingItem, 'createdAt' | 'updatedAt'>[];
   shoppingCatalog?: Omit<ShoppingCatalogItem, 'createdAt' | 'updatedAt'>[];

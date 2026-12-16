@@ -606,23 +606,46 @@ export const ShoppingTemplatesPanel: React.FC<ShoppingTemplatesPanelProps> = ({
 
             {itemSugOpen && editorSuggestions.length > 0 && (
               <ul className="absolute left-0 right-0 top-[48px] z-20 max-h-48 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#132025] shadow-lg divide-y divide-slate-100 dark:divide-slate-800">
-                {editorSuggestions.map((s) => (
-                  <li key={s.key}>
-                    <button
-                      type="button"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        handleSelectSuggestionInEditor(s);
-                      }}
-                      className="w-full min-h-[44px] px-3 py-2 text-left text-xs flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800"
-                    >
-                      <span className="font-semibold truncate">{s.text}</span>
-                      <span className="text-[11px] text-slate-500 shrink-0">
-                        {[s.brand, s.format, s.defaultUnit].filter(Boolean).join(' · ')}
-                      </span>
-                    </button>
-                  </li>
-                ))}
+                {editorSuggestions.map((s) => {
+                  const isMercadona = s.sourceType === 'mercadona';
+                  const badge = isMercadona
+                    ? 'Mercadona'
+                    : s.source === 'hogar'
+                      ? 'Del hogar'
+                      : 'Básico';
+                  return (
+                    <li key={s.key}>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          handleSelectSuggestionInEditor(s);
+                        }}
+                        className="w-full min-h-[44px] px-3 py-2 text-left text-xs flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        <span className="font-semibold truncate">{s.text}</span>
+                        <span className="flex items-center gap-1.5 shrink-0">
+                          {[s.brand, s.format, s.defaultUnit].filter(Boolean).length > 0 && (
+                            <span className="text-[11px] text-slate-500 truncate max-w-[140px]">
+                              {[s.brand, s.format, s.defaultUnit].filter(Boolean).join(' · ')}
+                            </span>
+                          )}
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                              isMercadona
+                                ? 'bg-[#15803D] text-white'
+                                : s.source === 'hogar'
+                                  ? 'bg-[#0E5A64]/12 text-[#0E5A64] dark:text-[#5EEAD4]'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            {badge}
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             )}
 

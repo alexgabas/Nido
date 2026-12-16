@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpCircle,
   BarChart3,
   CheckCircle2,
   ChevronLeft,
@@ -21,6 +22,7 @@ import { CategoryTag } from '../components/CategoryTag';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { QuickExpenseModal } from '../components/QuickExpenseModal';
 import { AnnualBalanceSection } from '../components/mensual/AnnualBalanceSection';
+import { AskNidoCard } from '../components/mensual/AskNidoCard';
 import {
   BudgetProgressCard,
   CategoryComparisonSection,
@@ -33,14 +35,17 @@ import { GuidedMonthCloseModal } from '../components/mensual/GuidedMonthCloseMod
 import { HabitualCatalogModal } from '../components/mensual/HabitualCatalogModal';
 import { MonthlyCalendarSection } from '../components/mensual/MonthlyCalendarSection';
 import { MonthlySummaryCard } from '../components/mensual/MonthlySummaryCard';
+import { MonthlyWhatChangedCard } from '../components/mensual/MonthlyWhatChangedCard';
 import { RecurringIcsModal } from '../components/mensual/RecurringIcsModal';
 import { RecurringTemplateModal } from '../components/mensual/RecurringTemplateModal';
 import { RecurringTemplatesSection } from '../components/mensual/RecurringTemplatesSection';
+import { SimulateMonthModal } from '../components/mensual/SimulateMonthModal';
 import {
   TransactionsTableSection,
   type TxSortField,
 } from '../components/mensual/TransactionsTableSection';
 import { useNido } from '../context/NidoContext';
+import { isTransactionPendingChargeConfirmation } from '../domain/accountBalances';
 import { downloadTextFile, generateSpanishCSV } from '../domain/backup';
 import {
   calculateCoupleBalance,
@@ -68,17 +73,27 @@ import {
   globalSearchSessionCache,
   type GlobalSearchOrigin,
 } from '../domain/globalSearch';
+import { computeCommonAccountBalance } from '../domain/accountBalances';
 import { computeCommonAccountRadar } from '../domain/commonAccountRadar';
+import { resolveExpenseSplit } from '../domain/expenseSplitRules';
 import { computeMonthlyPlanSummary } from '../domain/monthlyPlanning';
+import {
+  computeMonthlyInsights,
+  monthlyInsightsSessionCache,
+  type MonthlyInsightAction,
+} from '../domain/monthlyInsights';
+import type { AskNidoAction } from '../domain/askNido';
 import type { RecurringCatalogPreset } from '../domain/presets';
 import { loadAndExportNidoPDF } from '../services/pdfExportLoader';
 import { toUserFriendlyErrorMessage } from '../services/firebase';
 import {
   COMMON_ACCOUNT_ID,
+  type AccountSameDayPolicy,
   type ExpenseCategory,
   type ExpensePrefill,
   type InitialCost,
   type MonthlyBudget,
+  type MonthlySavingsPlan,
   type RecurringExpense,
   type Transaction,
   type TransactionCategory,
@@ -99,12 +114,16 @@ export const MensualView: React.FC = () => {
     setActiveTab,
     focusMensualSection,
     clearFocusMensualSection,
+    pendingMensualNavigation,
+    clearPendingMensualNavigation,
     uiMode,
     recurring,
     monthTransactions,
     recentTransactions,
     budget,
     monthClosures,
+    accountMovements,
+    openContributionModal,
     customCategories,
     categoryRegistry,
     repo,
@@ -148,6 +167,14 @@ export const MensualView: React.FC = () => {
   const [annualError, setAnnualError] = useState<string | null>(null);
   const annualLoadSeqRef = useRef(0);
 
+  // Comparativa «Qué cambió este mes» bajo demanda cuando el mes anterior no está en memoria
+  const [cachedSharedTxForInsights, setCachedSharedTxForInsights] = useState<Transaction[] | null>(
+    null
+  );
+  const [insightsLoading, setInsightsLoading] = useState(false);
+  const [insightsError, setInsightsError] = useState<string | null>(null);
+  const insightsLoadSeqRef = useRef(0);
+
   const [selectedTxIds, setSelectedTxIds] = useState<Set<string>>(new Set());
   const [confirmBulkDeleteTx, setConfirmBulkDeleteTx] = useState(false);
 
@@ -165,6 +192,9 @@ export const MensualView: React.FC = () => {
 
   const plantillasSectionRef = useRef<HTMLElement | null>(null);
   const transactionsSectionRef = useRef<HTMLDivElement | null>(null);
+  const commonAccountSectionRef = useRef<HTMLDivElement | null>(null);
+  const [highlightedTxId, setHighlightedTxId] = useState<string | null>(null);
+  const [focusCommonLedgerId, setFocusCommonLedgerId] = useState<string | null>(null);
 
   // Confirm dialogs
   const [deleteTarget, setDeleteTarget] = useState<
@@ -173,6 +203,13 @@ export const MensualView: React.FC = () => {
     | null
   >(null);
   const [guidedCloseOpen, setGuidedCloseOpen] = useState(false);
+
+  // Simulador mensual en memoria (Avanzado): lectura bajo demanda del plan de ahorro del mes
+  const [simulatorOpen, setSimulatorOpen] = useState(false);
+  const [simSavingsPlan, setSimSavingsPlan] = useState<MonthlySavingsPlan | null>(null);
+  const [simSavingsLoading, setSimSavingsLoading] = useState(false);
+  const [simSavingsError, setSimSavingsError] = useState<string | null>(null);
+  const simSavingsSeqRef = useRef(0);
 
   const closure = monthClosures.find((c) => c.monthKey === selectedMonthKey) ?? null;
   const isClosed = Boolean(closure);
@@ -208,6 +245,74 @@ export const MensualView: React.FC = () => {
     });
     clearFocusMensualSection();
   }, [uiMode, focusMensualSection, clearFocusMensualSection]);
+
+  // Aplicar navegación con filtros / sección recibida desde «Pregúntale a Nido» sin cambiar de modo
+  useEffect(() => {
+    if (!pendingMensualNavigation) return;
+    const nav = pendingMensualNavigation;
+    const targetMonth = nav.monthKey ?? selectedMonthKey;
+    if (nav.monthKey && nav.monthKey !== selectedMonthKey) {
+      setSelectedMonthKey(nav.monthKey);
+    }
+    setCategoryFilter((nav.categoryId as TransactionCategory | undefined) ?? 'todas');
+    setPayerFilter(nav.payerId ?? 'todos');
+    if (nav.searchQuery !== undefined) {
+      setTxSearch(nav.searchQuery);
+    }
+    if (nav.highlightTxId) {
+      setHighlightedTxId(nav.highlightTxId);
+    }
+    if (nav.openCommonLedger || nav.highlightAccountMovementId) {
+      setFocusCommonLedgerId(nav.highlightAccountMovementId ?? '__open_ledger__');
+    }
+
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const behavior: ScrollBehavior = prefersReduced ? 'auto' : 'smooth';
+
+    if (nav.section === 'budget') {
+      if (uiMode === 'avanzado' && !closedMonthKeysRef.current.has(targetMonth)) {
+        setBudgetModalOpen(true);
+      }
+    } else if (nav.section === 'common_account') {
+      window.setTimeout(() => {
+        if (nav.highlightAccountMovementId) {
+          const rowEl = document.querySelector(
+            `[data-testid="common-ledger-row-${nav.highlightAccountMovementId}"], [data-testid="radar-unconfirmed-row-${nav.highlightAccountMovementId}"]`
+          );
+          if (rowEl) {
+            rowEl.scrollIntoView({ behavior, block: 'center' });
+            return;
+          }
+        }
+        commonAccountSectionRef.current?.scrollIntoView({ behavior, block: 'start' });
+      }, 120);
+    } else if (nav.section === 'plantillas' && uiMode === 'avanzado') {
+      window.setTimeout(() => {
+        plantillasSectionRef.current?.scrollIntoView({ behavior, block: 'start' });
+      }, 80);
+    } else if (nav.section === 'transactions') {
+      window.setTimeout(() => {
+        if (nav.highlightTxId) {
+          const rowEl = document.querySelector(`[data-testid="tx-row-${nav.highlightTxId}"]`);
+          if (rowEl) {
+            rowEl.scrollIntoView({ behavior, block: 'center' });
+            return;
+          }
+        }
+        transactionsSectionRef.current?.scrollIntoView({ behavior, block: 'start' });
+      }, 120);
+    }
+
+    clearPendingMensualNavigation();
+  }, [pendingMensualNavigation, selectedMonthKey, setSelectedMonthKey, uiMode, clearPendingMensualNavigation]);
+
+  useEffect(() => {
+    if (!highlightedTxId) return;
+    const timer = window.setTimeout(() => setHighlightedTxId(null), 6500);
+    return () => window.clearTimeout(timer);
+  }, [highlightedTxId]);
 
   const balance = useMemo(
     () => calculateCoupleBalance(monthTransactions, memberA, memberB),
@@ -265,6 +370,9 @@ export const MensualView: React.FC = () => {
           budget,
           plannedCommonCategoryIds: plannedCommonCategories,
           categoryRegistry,
+          expenseSplitRules: household?.expenseSplitRules ?? null,
+          settings: household?.settings ?? null,
+          incomeConfig: household?.incomeConfig ?? null,
         }
       ),
     [
@@ -276,6 +384,9 @@ export const MensualView: React.FC = () => {
       budget,
       plannedCommonCategories,
       categoryRegistry,
+      household?.expenseSplitRules,
+      household?.settings,
+      household?.incomeConfig,
     ]
   );
 
@@ -308,29 +419,90 @@ export const MensualView: React.FC = () => {
     }
   };
 
-  const handleSaveManualCommonBalance = async (
-    nextBalance: { amount: number; referenceDate: string } | null
-  ) => {
+  const allKnownTransactionsForBalance = useMemo(() => {
+    const map = new Map<string, Transaction>();
+    for (const tx of recentTransactions) map.set(tx.id, tx);
+    for (const tx of monthTransactions) map.set(tx.id, tx);
+    return Array.from(map.values());
+  }, [recentTransactions, monthTransactions]);
+
+  const commonAccountBalance = useMemo(
+    () =>
+      computeCommonAccountBalance({
+        openingBalance: household?.commonAccountOpeningBalance ?? null,
+        transactions: allKnownTransactionsForBalance,
+        accountMovements,
+        monthKey: selectedMonthKey,
+        todayISO: getTodayLocalISO(),
+        memberAUid: memberA?.uid || '',
+        memberBUid: memberB?.uid || '',
+      }),
+    [
+      household?.commonAccountOpeningBalance,
+      allKnownTransactionsForBalance,
+      accountMovements,
+      selectedMonthKey,
+      memberA?.uid,
+      memberB?.uid,
+    ]
+  );
+
+  const [confirmingTxId, setConfirmingTxId] = useState<string | null>(null);
+
+  const handleConfirmTransactionCharge = async (tx: Transaction) => {
     if (!householdId || !currentUserProfile) return;
-    if (isClosed) {
-      showToast('Este mes está cerrado y no se puede cambiar la planificación.');
+    if (isClosed || closedMonthKeys.has(tx.monthKey)) {
+      showToast('No puedes confirmar cargos en un mes cerrado.');
       return;
     }
+    if (confirmingTxId === tx.id) return;
+    setConfirmingTxId(tx.id);
     try {
-      await repo.updateCommonAccountManualBalance(householdId, nextBalance, currentUserProfile);
+      const { alreadyConfirmed } = await repo.confirmTransactionCharge(
+        householdId,
+        tx.id,
+        currentUserProfile
+      );
+      invalidateScopedHistoryCache();
       showToast(
-        nextBalance === null
-          ? 'Saldo disponible de Cuenta común eliminado'
-          : 'Saldo disponible de Cuenta común actualizado'
+        alreadyConfirmed
+          ? `El cargo de "${tx.concept}" ya estaba confirmado`
+          : `Cargo de "${tx.concept}" confirmado en Cuenta común`
+      );
+    } catch (err) {
+      showToast(toUserFriendlyErrorMessage(err, 'No se pudo confirmar el cargo en Cuenta común.'));
+    } finally {
+      setConfirmingTxId(null);
+    }
+  };
+
+  const handleSaveCommonOpeningBalance = async (
+    opening: { amount: number; referenceDate: string; sameDayPolicy: AccountSameDayPolicy } | null
+  ) => {
+    if (!householdId || !currentUserProfile) return;
+    try {
+      await repo.saveCommonAccountOpeningBalance(householdId, opening, currentUserProfile);
+      showToast(
+        opening === null
+          ? 'Seguimiento de saldo de Cuenta común desactivado'
+          : 'Saldo inicial de Cuenta común guardado'
       );
     } catch (err) {
       const msg = toUserFriendlyErrorMessage(
         err,
-        'No se pudo actualizar el saldo de Cuenta común.'
+        'No se pudo guardar el saldo inicial de Cuenta común.'
       );
       showToast(msg);
       throw new Error(msg);
     }
+  };
+
+  const handleDeleteCommonAccountMovement = async (movementId: string) => {
+    if (!householdId || !currentUserProfile) {
+      throw new Error('No se ha encontrado un hogar activo.');
+    }
+    await repo.deleteAccountMovement(householdId, movementId, currentUserProfile);
+    showToast('Movimiento eliminado');
   };
 
   const activeFixedByCategory = useMemo(() => {
@@ -352,6 +524,7 @@ export const MensualView: React.FC = () => {
   useEffect(() => {
     historyLoadSeqRef.current += 1;
     annualLoadSeqRef.current += 1;
+    insightsLoadSeqRef.current += 1;
     const scoped =
       householdId && currentUserProfile?.uid
         ? globalSearchSessionCache.get(householdId, currentUserProfile.uid)
@@ -369,19 +542,282 @@ export const MensualView: React.FC = () => {
     setAnnualError(null);
     setAnnualLoading(false);
     setAnnualBalanceOpen(false);
+
+    const scopedInsights = householdId ? monthlyInsightsSessionCache.get(householdId) : null;
+    setCachedSharedTxForInsights(scopedInsights ? scopedInsights.transactions : null);
+    setInsightsError(null);
+    setInsightsLoading(false);
+
+    simSavingsSeqRef.current += 1;
+    setSimulatorOpen(false);
+    setSimSavingsPlan(null);
+    setSimSavingsError(null);
+    setSimSavingsLoading(false);
   }, [householdId, currentUserProfile?.uid]);
 
   const invalidateScopedHistoryCache = () => {
     if (householdId && currentUserProfile?.uid) {
       globalSearchSessionCache.invalidateScope(householdId, currentUserProfile.uid);
       annualBalanceSessionCache.invalidateScope(householdId, currentUserProfile.uid);
+      monthlyInsightsSessionCache.invalidateHousehold(householdId);
     } else if (householdId) {
       globalSearchSessionCache.invalidateHousehold(householdId);
       annualBalanceSessionCache.invalidateHousehold(householdId);
+      monthlyInsightsSessionCache.invalidateHousehold(householdId);
     }
     setCachedHistory(null);
     setCachedInitialCosts(null);
     setAnnualData(null);
+    setCachedSharedTxForInsights(null);
+  };
+
+  const todayISO = getTodayLocalISO();
+  const currentMonthKey = todayISO.slice(0, 7);
+  const isCurrentMonthClosed = closedMonthKeys.has(currentMonthKey);
+  const prevComparisonMonthKey = shiftMonthKey(selectedMonthKey, -1);
+  const minRecentMonthKey = shiftMonthKey(currentMonthKey, -11);
+
+  const loadSimulatorSavingsPlan = async (targetMonthKey: string) => {
+    if (!householdId) return;
+    const seq = ++simSavingsSeqRef.current;
+    setSimSavingsLoading(true);
+    setSimSavingsError(null);
+    try {
+      const plan = await repo.fetchSavingsPlan(householdId, targetMonthKey);
+      if (seq !== simSavingsSeqRef.current) return;
+      setSimSavingsPlan(plan);
+    } catch (err) {
+      if (seq !== simSavingsSeqRef.current) return;
+      setSimSavingsPlan(null);
+      setSimSavingsError(
+        toUserFriendlyErrorMessage(err, 'No se pudo cargar el plan de ahorro del mes.')
+      );
+    } finally {
+      if (seq === simSavingsSeqRef.current) {
+        setSimSavingsLoading(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!simulatorOpen || uiMode !== 'avanzado' || isClosed) return;
+    void loadSimulatorSavingsPlan(selectedMonthKey);
+  }, [simulatorOpen, uiMode, isClosed, selectedMonthKey, householdId]);
+
+  const prevMonthCoveredByMemory =
+    (uiMode === 'avanzado' && prevComparisonMonthKey >= minRecentMonthKey) ||
+    cachedHistory !== null ||
+    annualData !== null ||
+    cachedSharedTxForInsights !== null;
+
+  const loadSharedTransactionsForInsights = async (force = false) => {
+    if (!householdId) return;
+    const scopeHouseholdId = householdId;
+    if (!force) {
+      const existing = monthlyInsightsSessionCache.get(scopeHouseholdId);
+      if (existing) {
+        setCachedSharedTxForInsights(existing.transactions);
+        setInsightsError(null);
+        return;
+      }
+    }
+    const requestSeq = ++insightsLoadSeqRef.current;
+    setInsightsLoading(true);
+    setInsightsError(null);
+    try {
+      const rows = await repo.fetchSharedTransactions(scopeHouseholdId);
+      if (requestSeq !== insightsLoadSeqRef.current) return;
+      monthlyInsightsSessionCache.set(scopeHouseholdId, rows);
+      setCachedSharedTxForInsights(rows);
+    } catch (err) {
+      if (requestSeq !== insightsLoadSeqRef.current) return;
+      setInsightsError(
+        toUserFriendlyErrorMessage(
+          err,
+          'No se pudo cargar la comparativa con el mes anterior.'
+        )
+      );
+    } finally {
+      if (requestSeq === insightsLoadSeqRef.current) {
+        setInsightsLoading(false);
+      }
+    }
+  };
+
+  // Carga bajo demanda solo si el mes seleccionado puede compararse y el mes anterior no está ya cubierto
+  useEffect(() => {
+    if (!householdId || annualBalanceOpen) return;
+    if (selectedMonthKey > currentMonthKey) {
+      setInsightsError(null);
+      setInsightsLoading(false);
+      return;
+    }
+    if (prevMonthCoveredByMemory) {
+      setInsightsError(null);
+      return;
+    }
+    void loadSharedTransactionsForInsights(false);
+  }, [
+    householdId,
+    annualBalanceOpen,
+    selectedMonthKey,
+    currentMonthKey,
+    prevMonthCoveredByMemory,
+  ]);
+
+  const previousMonthTransactionsForInsights = useMemo<Transaction[] | null>(() => {
+    if (selectedMonthKey > currentMonthKey) return [];
+    if (uiMode === 'avanzado' && prevComparisonMonthKey >= minRecentMonthKey) {
+      return recentTransactions.filter((t) => t.monthKey === prevComparisonMonthKey && !t.isPrivate);
+    }
+    if (cachedHistory !== null) {
+      return cachedHistory.filter((t) => t.monthKey === prevComparisonMonthKey && !t.isPrivate);
+    }
+    if (annualData !== null) {
+      return annualData.sharedTransactions.filter(
+        (t) => t.monthKey === prevComparisonMonthKey && !t.isPrivate
+      );
+    }
+    if (cachedSharedTxForInsights !== null) {
+      return cachedSharedTxForInsights.filter(
+        (t) => t.monthKey === prevComparisonMonthKey && !t.isPrivate
+      );
+    }
+    return null;
+  }, [
+    selectedMonthKey,
+    currentMonthKey,
+    uiMode,
+    prevComparisonMonthKey,
+    minRecentMonthKey,
+    recentTransactions,
+    cachedHistory,
+    annualData,
+    cachedSharedTxForInsights,
+  ]);
+
+  const monthlyInsights = useMemo(
+    () =>
+      computeMonthlyInsights({
+        monthKey: selectedMonthKey,
+        todayISO,
+        isMonthClosed: isClosed,
+        currentMonthTransactions: monthTransactions,
+        previousMonthTransactions: previousMonthTransactionsForInsights,
+        previousMonthClosed: closedMonthKeys.has(prevComparisonMonthKey),
+        monthlyPlanSummary,
+        categoryRegistry,
+        uiMode,
+      }),
+    [
+      selectedMonthKey,
+      todayISO,
+      isClosed,
+      monthTransactions,
+      previousMonthTransactionsForInsights,
+      closedMonthKeys,
+      prevComparisonMonthKey,
+      monthlyPlanSummary,
+      categoryRegistry,
+      uiMode,
+    ]
+  );
+
+  const handleMonthlyInsightAction = (action: MonthlyInsightAction) => {
+    if (action.type === 'filter_category') {
+      setCategoryFilter(action.categoryId);
+      const prefersReduced =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      window.setTimeout(() => {
+        transactionsSectionRef.current?.scrollIntoView({
+          behavior: prefersReduced ? 'auto' : 'smooth',
+          block: 'start',
+        });
+      }, 40);
+      return;
+    }
+    if (action.type === 'open_budget') {
+      if (!isClosed) {
+        setBudgetModalOpen(true);
+      } else {
+        setCategoryFilter(action.categoryId);
+        transactionsSectionRef.current?.scrollIntoView({ behavior: 'auto', block: 'start' });
+      }
+      return;
+    }
+    if (action.type === 'view_recurring') {
+      const targetRec = recurring.find((r) => r.id === action.recurringId);
+      if (targetRec) {
+        openRecModal(targetRec, false);
+      } else {
+        scrollToTemplatesSection();
+      }
+    }
+  };
+
+  const handleAskNidoAction = (action: AskNidoAction) => {
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const behavior: ScrollBehavior = prefersReduced ? 'auto' : 'smooth';
+
+    if (action.type === 'scroll_common_account') {
+      if (action.monthKey && action.monthKey !== selectedMonthKey) {
+        setSelectedMonthKey(action.monthKey);
+      }
+      window.setTimeout(() => {
+        commonAccountSectionRef.current?.scrollIntoView({ behavior, block: 'start' });
+      }, 60);
+      return;
+    }
+    if (action.type === 'open_ahorros') {
+      setActiveTab('ahorros');
+      return;
+    }
+    if (action.type === 'scroll_templates') {
+      if (action.monthKey && action.monthKey !== selectedMonthKey) {
+        setSelectedMonthKey(action.monthKey);
+      }
+      window.setTimeout(() => {
+        scrollToTemplatesSection();
+      }, 60);
+      return;
+    }
+    if (action.type === 'jump_to_month') {
+      setSelectedMonthKey(action.monthKey);
+      return;
+    }
+    if (action.type === 'filter_category') {
+      if (action.monthKey !== selectedMonthKey) {
+        setSelectedMonthKey(action.monthKey);
+      }
+      setCategoryFilter(action.categoryId as TransactionCategory);
+      setPayerFilter('todos');
+      window.setTimeout(() => {
+        transactionsSectionRef.current?.scrollIntoView({ behavior, block: 'start' });
+      }, 60);
+      return;
+    }
+    if (action.type === 'filter_transactions') {
+      if (action.monthKey !== selectedMonthKey) {
+        setSelectedMonthKey(action.monthKey);
+      }
+      setCategoryFilter((action.categoryId as TransactionCategory | undefined) ?? 'todas');
+      setPayerFilter(action.payerId ?? 'todos');
+      window.setTimeout(() => {
+        transactionsSectionRef.current?.scrollIntoView({ behavior, block: 'start' });
+      }, 60);
+      return;
+    }
+    if (action.type === 'open_budget') {
+      if (action.monthKey !== selectedMonthKey) {
+        setSelectedMonthKey(action.monthKey);
+      }
+      if (!closedMonthKeys.has(action.monthKey)) {
+        setBudgetModalOpen(true);
+      }
+    }
   };
 
   const loadAnnualBalanceOnDemand = async (force = false) => {
@@ -716,7 +1152,18 @@ export const MensualView: React.FC = () => {
         selectedMonthKey,
         missingRecurring,
         effectiveSplitPctA,
-        currentUserProfile
+        currentUserProfile,
+        {
+          resolveSplitPct: (r) =>
+            resolveExpenseSplit({
+              categoryId: r.category,
+              recurring: r,
+              expenseSplitRules: household?.expenseSplitRules,
+              settings: household?.settings,
+              incomeConfig: household?.incomeConfig,
+              fallbackHouseholdSplitPctA: effectiveSplitPctA,
+            }).splitPctA,
+        }
       );
       if (count > 0) {
         invalidateScopedHistoryCache();
@@ -1000,7 +1447,15 @@ export const MensualView: React.FC = () => {
 
   // ─── MODO SENCILLO ──────────────────────────────────────────────────────────
   if (uiMode === 'sencillo') {
-    const simpleList = monthTransactions.filter((t) => !t.isSettlement);
+    const hasActiveSimpleFilter = categoryFilter !== 'todas' || payerFilter !== 'todos';
+    const simpleList = monthTransactions.filter((t) => {
+      if (t.isSettlement) return false;
+      if (hasActiveSimpleFilter && t.isPrivate) return false;
+      if (categoryFilter !== 'todas' && t.category !== categoryFilter) return false;
+      const normalizedPaidBy = t.paidBy === 'comun' ? COMMON_ACCOUNT_ID : t.paidBy;
+      if (payerFilter !== 'todos' && normalizedPaidBy !== payerFilter) return false;
+      return true;
+    });
 
     return (
       <div className="space-y-5 max-w-2xl mx-auto">
@@ -1035,6 +1490,15 @@ export const MensualView: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
+                data-testid="mensual-sencillo-record-contribution-btn"
+                onClick={() => openContributionModal({ initialDestination: COMMON_ACCOUNT_ID })}
+                className="min-h-[44px] px-3.5 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs font-bold flex items-center gap-1.5"
+              >
+                <ArrowUpCircle className="w-4 h-4" />
+                <span>Registrar aportación</span>
+              </button>
+              <button
+                type="button"
                 onClick={openAnnualBalanceView}
                 className="min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#132025] text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
               >
@@ -1051,23 +1515,34 @@ export const MensualView: React.FC = () => {
             </div>
           </div>
         ) : (
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
-              onClick={openAnnualBalanceView}
-              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+              data-testid="mensual-sencillo-record-contribution-btn"
+              onClick={() => openContributionModal({ initialDestination: COMMON_ACCOUNT_ID })}
+              className="min-h-[44px] px-4 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs font-bold flex items-center gap-1.5"
             >
-              <BarChart3 className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
-              <span>Balance anual</span>
+              <ArrowUpCircle className="w-4 h-4" />
+              <span>Registrar aportación</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setGuidedCloseOpen(true)}
-              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              <Lock className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
-              <span>Cerrar mes</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={openAnnualBalanceView}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <BarChart3 className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
+                <span>Balance anual</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setGuidedCloseOpen(true)}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025] text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <Lock className="w-4 h-4 text-[#0E5A64] dark:text-[#5EEAD4]" />
+                <span>Cerrar mes</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -1081,23 +1556,75 @@ export const MensualView: React.FC = () => {
           commonAccountMonthlyNeed={commonMonthlySummary.totalMonthlyNeed}
         />
 
-        <CommonAccountRadarCard
-          monthKey={selectedMonthKey}
-          transactions={monthTransactions}
-          recurring={recurring}
-          budget={budget}
+        <MonthlyWhatChangedCard
           uiMode="sencillo"
-          isClosed={isClosed}
-          effectiveSplitPctA={effectiveSplitPctA}
+          items={monthlyInsights.items}
+          loading={insightsLoading}
+          error={insightsError}
+          onRetry={() => void loadSharedTransactionsForInsights(true)}
+        />
+
+        <AskNidoCard
+          householdId={householdId}
+          viewerUid={currentUserProfile?.uid ?? null}
+          repo={repo}
+          uiMode="sencillo"
+          selectedMonthKey={selectedMonthKey}
+          todayISO={todayISO}
+          viewerIsMemberA={viewerIsMemberA}
+          memberAUid={memberA?.uid || ''}
+          memberBUid={memberB?.uid || ''}
           shortNameA={shortNameA}
           shortNameB={shortNameB}
           hasPartner={Boolean(memberB)}
-          plannedCategoryIds={plannedCommonCategories}
+          effectiveSplitPctA={effectiveSplitPctA}
+          monthTransactions={monthTransactions}
+          recentTransactions={recentTransactions}
+          cachedSharedTransactions={cachedSharedTxForInsights}
+          closedMonthKeys={closedMonthKeys}
+          recurring={recurring}
+          selectedMonthBudget={budget}
+          plannedCommonCategoryIds={plannedCommonCategories}
           manualBalance={manualCommonBalance}
-          memberLabel={memberLabel}
-          onSavePlannedCategories={handleSavePlannedCommonCategories}
-          onSaveManualBalance={handleSaveManualCommonBalance}
+          categoryRegistry={categoryRegistry}
+          expenseSplitRules={household?.expenseSplitRules ?? null}
+          settings={household?.settings ?? null}
+          incomeConfig={household?.incomeConfig ?? null}
+          habitualSavingsPlan={household?.habitualSavingsPlan ?? null}
+          onAction={handleAskNidoAction}
         />
+
+        <div ref={commonAccountSectionRef}>
+          <CommonAccountRadarCard
+            monthKey={selectedMonthKey}
+            transactions={monthTransactions}
+            allTransactions={allKnownTransactionsForBalance}
+            accountMovements={accountMovements}
+            recurring={recurring}
+            budget={budget}
+            uiMode="sencillo"
+            isClosed={isClosed}
+            closedMonthKeys={closedMonthKeys}
+            effectiveSplitPctA={effectiveSplitPctA}
+            shortNameA={shortNameA}
+            shortNameB={shortNameB}
+            hasPartner={Boolean(memberB)}
+            plannedCategoryIds={plannedCommonCategories}
+            accountBalance={commonAccountBalance}
+            legacyManualBalanceSuggestion={manualCommonBalance}
+            memberLabel={memberLabel}
+            onSavePlannedCategories={handleSavePlannedCommonCategories}
+            onSaveOpeningBalance={handleSaveCommonOpeningBalance}
+            onEditAccountMovement={(movement) =>
+              openContributionModal({ editingMovement: movement })
+            }
+            onDeleteAccountMovement={handleDeleteCommonAccountMovement}
+            onConfirmTransactionCharge={handleConfirmTransactionCharge}
+            onOpenContributionModal={() =>
+              openContributionModal({ initialDestination: COMMON_ACCOUNT_ID })
+            }
+          />
+        </div>
 
         <MonthlyCalendarSection
           monthKey={selectedMonthKey}
@@ -1119,70 +1646,133 @@ export const MensualView: React.FC = () => {
           }}
         />
 
-        <section className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-3">
-          <h2 className="font-display text-base font-bold">Gastos ({simpleList.length})</h2>
+        <section
+          ref={transactionsSectionRef}
+          data-testid="mensual-sencillo-tx-section"
+          className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-base font-bold">Gastos ({simpleList.length})</h2>
+            {hasActiveSimpleFilter && (
+              <div
+                data-testid="mensual-sencillo-active-filter"
+                className="flex flex-wrap items-center gap-2 text-xs"
+              >
+                <span className="px-2.5 py-1 rounded-lg bg-[#0E5A64]/10 text-[#0E5A64] dark:text-[#5EEAD4] font-semibold">
+                  Filtro:{' '}
+                  {[
+                    categoryFilter !== 'todas' ? categoryRegistry.getLabel(categoryFilter) : null,
+                    payerFilter !== 'todos' ? `Pagó ${memberLabel(payerFilter)}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCategoryFilter('todas');
+                    setPayerFilter('todos');
+                  }}
+                  className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  Quitar filtro
+                </button>
+              </div>
+            )}
+          </div>
 
           {simpleList.length === 0 ? (
             <div className="py-8 text-center space-y-1.5">
-              <p className="text-base font-bold">No hay gastos en este mes</p>
+              <p className="text-base font-bold">
+                {hasActiveSimpleFilter
+                  ? 'No hay gastos que coincidan con este filtro'
+                  : 'No hay gastos en este mes'}
+              </p>
               <p className="text-sm text-slate-500 dark:text-slate-400">
-                Pulsa el botón + de abajo para apuntar el primero.
+                {hasActiveSimpleFilter
+                  ? 'Pulsa «Quitar filtro» para volver a ver todos los gastos del mes.'
+                  : 'Pulsa el botón + de abajo para apuntar el primero.'}
               </p>
             </div>
           ) : (
             <ul className="divide-y divide-slate-100 dark:divide-slate-800">
-              {simpleList.map((tx) => (
-                <li
-                  key={tx.id}
-                  className="py-3.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                      <CategoryTag category={tx.category} size="xs" />
-                      <p className="text-sm font-bold truncate">{tx.concept}</p>
-                      {tx.isPrivate && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 shrink-0">
-                          <Lock className="w-3 h-3" />
-                          <span>Privado</span>
-                        </span>
+              {simpleList.map((tx) => {
+                const pendingCharge = isTransactionPendingChargeConfirmation(tx);
+                return (
+                  <li
+                    key={tx.id}
+                    className="py-3.5 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <CategoryTag category={tx.category} size="xs" />
+                        <p className="text-sm font-bold truncate">{tx.concept}</p>
+                        {tx.isPrivate && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 shrink-0">
+                            <Lock className="w-3 h-3" />
+                            <span>Privado</span>
+                          </span>
+                        )}
+                        {pendingCharge && (
+                          <span
+                            data-testid={`tx-unconfirmed-badge-${tx.id}`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 text-[11px] font-semibold text-amber-900 dark:text-amber-200 shrink-0"
+                          >
+                            Cargo sin confirmar
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {formatDateES(tx.date)}
+                        {tx.isPrivate ? ' · No lo ve tu pareja' : ` · Pagó ${memberLabel(tx.paidBy)}`}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
+                      <span className="font-mono-num text-base font-bold mr-1">
+                        {formatEUR(tx.amount)}
+                      </span>
+                      {!isClosed && pendingCharge && (
+                        <button
+                          type="button"
+                          data-testid={`confirm-charge-tx-${tx.id}`}
+                          disabled={confirmingTxId === tx.id}
+                          onClick={() => void handleConfirmTransactionCharge(tx)}
+                          className="min-h-[44px] px-3 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>
+                            {confirmingTxId === tx.id ? 'Confirmando...' : 'Confirmar cargo'}
+                          </span>
+                        </button>
+                      )}
+                      {!isClosed && (
+                        <>
+                          <button
+                            type="button"
+                            aria-label={`Editar ${tx.concept}`}
+                            onClick={() => {
+                              setTxPrefill(null);
+                              setEditingTx(tx);
+                              setTxModalOpen(true);
+                            }}
+                            className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Eliminar ${tx.concept}`}
+                            onClick={() => setDeleteTarget({ kind: 'tx', item: tx })}
+                            className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-400 hover:text-[#B42318] dark:hover:text-[#FCA5A5]"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </>
                       )}
                     </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {formatDateES(tx.date)}
-                      {tx.isPrivate ? ' · No lo ve tu pareja' : ` · Pagó ${memberLabel(tx.paidBy)}`}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-0.5 shrink-0">
-                    <span className="font-mono-num text-base font-bold mr-1">
-                      {formatEUR(tx.amount)}
-                    </span>
-                    {!isClosed && (
-                      <>
-                        <button
-                          type="button"
-                          aria-label={`Editar ${tx.concept}`}
-                          onClick={() => {
-                            setTxPrefill(null);
-                            setEditingTx(tx);
-                            setTxModalOpen(true);
-                          }}
-                          className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Eliminar ${tx.concept}`}
-                          onClick={() => setDeleteTarget({ kind: 'tx', item: tx })}
-                          className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-400 hover:text-[#B42318] dark:hover:text-[#FCA5A5]"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>
@@ -1196,6 +1786,7 @@ export const MensualView: React.FC = () => {
           }}
           editingTx={editingTx}
           prefill={txPrefill}
+          onSaved={invalidateScopedHistoryCache}
         />
 
         <GuidedMonthCloseModal
@@ -1267,6 +1858,15 @@ export const MensualView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="mensual-avanzado-record-contribution-btn"
+            onClick={() => openContributionModal({ initialDestination: COMMON_ACCOUNT_ID })}
+            className="min-h-[44px] px-3.5 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
+          >
+            <ArrowUpCircle className="w-4 h-4" />
+            <span>Registrar aportación</span>
+          </button>
           <button
             type="button"
             onClick={openAnnualBalanceView}
@@ -1539,25 +2139,81 @@ export const MensualView: React.FC = () => {
         onScrollToTemplates={scrollToTemplatesSection}
       />
 
-      <CommonAccountRadarCard
-        monthKey={selectedMonthKey}
-        transactions={monthTransactions}
-        recurring={recurring}
-        budget={budget}
+      <MonthlyWhatChangedCard
         uiMode="avanzado"
-        isClosed={isClosed}
-        effectiveSplitPctA={effectiveSplitPctA}
+        items={monthlyInsights.items}
+        loading={insightsLoading}
+        error={insightsError}
+        onRetry={() => void loadSharedTransactionsForInsights(true)}
+        onAction={handleMonthlyInsightAction}
+      />
+
+      <AskNidoCard
+        householdId={householdId}
+        viewerUid={currentUserProfile?.uid ?? null}
+        repo={repo}
+        uiMode="avanzado"
+        selectedMonthKey={selectedMonthKey}
+        todayISO={todayISO}
+        viewerIsMemberA={viewerIsMemberA}
+        memberAUid={memberA?.uid || ''}
+        memberBUid={memberB?.uid || ''}
         shortNameA={shortNameA}
         shortNameB={shortNameB}
         hasPartner={Boolean(memberB)}
-        plannedCategoryIds={plannedCommonCategories}
+        effectiveSplitPctA={effectiveSplitPctA}
+        monthTransactions={monthTransactions}
+        recentTransactions={recentTransactions}
+        cachedSharedTransactions={cachedSharedTxForInsights}
+        closedMonthKeys={closedMonthKeys}
+        recurring={recurring}
+        selectedMonthBudget={budget}
+        plannedCommonCategoryIds={plannedCommonCategories}
         manualBalance={manualCommonBalance}
-        memberLabel={memberLabel}
-        onSavePlannedCategories={handleSavePlannedCommonCategories}
-        onSaveManualBalance={handleSaveManualCommonBalance}
-        onOpenBudgetEditor={() => setBudgetModalOpen(true)}
-        onScrollToTemplates={scrollToTemplatesSection}
+        categoryRegistry={categoryRegistry}
+        expenseSplitRules={household?.expenseSplitRules ?? null}
+        settings={household?.settings ?? null}
+        incomeConfig={household?.incomeConfig ?? null}
+        habitualSavingsPlan={household?.habitualSavingsPlan ?? null}
+        onAction={handleAskNidoAction}
       />
+
+      <div ref={commonAccountSectionRef}>
+        <CommonAccountRadarCard
+          monthKey={selectedMonthKey}
+          transactions={monthTransactions}
+          allTransactions={allKnownTransactionsForBalance}
+          accountMovements={accountMovements}
+          recurring={recurring}
+          budget={budget}
+          uiMode="avanzado"
+          isClosed={isClosed}
+          closedMonthKeys={closedMonthKeys}
+          effectiveSplitPctA={effectiveSplitPctA}
+          shortNameA={shortNameA}
+          shortNameB={shortNameB}
+          hasPartner={Boolean(memberB)}
+          plannedCategoryIds={plannedCommonCategories}
+          accountBalance={commonAccountBalance}
+          legacyManualBalanceSuggestion={manualCommonBalance}
+          memberLabel={memberLabel}
+          onSavePlannedCategories={handleSavePlannedCommonCategories}
+          onSaveOpeningBalance={handleSaveCommonOpeningBalance}
+          onEditAccountMovement={(movement) =>
+            openContributionModal({ editingMovement: movement })
+          }
+          onDeleteAccountMovement={handleDeleteCommonAccountMovement}
+          onConfirmTransactionCharge={handleConfirmTransactionCharge}
+          onOpenContributionModal={() =>
+            openContributionModal({ initialDestination: COMMON_ACCOUNT_ID })
+          }
+          onOpenBudgetEditor={() => setBudgetModalOpen(true)}
+          onScrollToTemplates={scrollToTemplatesSection}
+          onOpenSimulator={() => setSimulatorOpen(true)}
+          focusLedgerMovementId={focusCommonLedgerId}
+          onClearFocusLedgerMovementId={() => setFocusCommonLedgerId(null)}
+        />
+      </div>
 
       <MonthlyCalendarSection
         monthKey={selectedMonthKey}
@@ -1621,6 +2277,8 @@ export const MensualView: React.FC = () => {
             setTxModalOpen(true);
           }}
           onDeleteRequest={(tx) => setDeleteTarget({ kind: 'tx', item: tx })}
+          onConfirmTransactionCharge={handleConfirmTransactionCharge}
+          highlightedTxId={highlightedTxId}
         />
       </div>
 
@@ -1763,6 +2421,36 @@ export const MensualView: React.FC = () => {
         onRegisterSettlement={handleRegisterSettlement}
         onCloseMonth={handleCloseMonth}
         onAfterTransactionCreated={invalidateScopedHistoryCache}
+      />
+
+      <SimulateMonthModal
+        open={simulatorOpen}
+        onClose={() => setSimulatorOpen(false)}
+        monthKey={selectedMonthKey}
+        currentMonthKey={currentMonthKey}
+        isClosed={isClosed}
+        isCurrentMonthClosed={isCurrentMonthClosed}
+        onGoToCurrentMonth={() => setSelectedMonthKey(currentMonthKey)}
+        transactions={monthTransactions}
+        recurring={recurring}
+        budget={budget}
+        effectiveSplitPctA={effectiveSplitPctA}
+        plannedCommonCategoryIds={plannedCommonCategories}
+        manualBalance={manualCommonBalance}
+        categoryRegistry={categoryRegistry}
+        expenseSplitRules={household?.expenseSplitRules ?? null}
+        settings={household?.settings ?? null}
+        incomeConfig={household?.incomeConfig ?? null}
+        savedSavingsPlan={simSavingsPlan}
+        habitualSavingsPlan={household?.habitualSavingsPlan ?? null}
+        savingsPlanLoading={simSavingsLoading}
+        savingsPlanError={simSavingsError}
+        onRetrySavingsPlan={() => void loadSimulatorSavingsPlan(selectedMonthKey)}
+        shortNameA={shortNameA}
+        shortNameB={shortNameB}
+        hasPartner={Boolean(memberB)}
+        memberAUid={memberA?.uid || ''}
+        memberBUid={memberB?.uid || ''}
       />
     </div>
   );

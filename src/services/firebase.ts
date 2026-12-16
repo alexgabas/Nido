@@ -35,21 +35,27 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 import {
   buildSafeFirestoreErrorInfo,
+  classifyCheckoutFirestoreError,
   FirestoreAppError,
   formatFirestoreFailureForUser,
   getFriendlyFirestoreMessage,
   OperationType,
   sanitizeFirestorePath,
   toUserFriendlyErrorMessage,
+  type CheckoutErrorCategory,
+  type CheckoutErrorClassification,
   type FirestoreErrorInfo,
 } from './firestoreError';
 
 export {
+  classifyCheckoutFirestoreError,
   FirestoreAppError,
   formatFirestoreFailureForUser,
   OperationType,
   sanitizeFirestorePath,
   toUserFriendlyErrorMessage,
+  type CheckoutErrorCategory,
+  type CheckoutErrorClassification,
   type FirestoreErrorInfo,
 };
 

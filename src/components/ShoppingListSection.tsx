@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Check,
+  ClipboardPaste,
+  EyeOff,
   Layers,
   List,
   ListChecks,
@@ -26,6 +28,7 @@ import {
   GENERIC_STAPLES_CATALOG,
   groupShoppingItemsBySection,
   inferShoppingSection,
+  isCustomHouseholdCatalogItem,
   normalizeShoppingSection,
   normalizeShoppingSourceType,
   normalizeShoppingText,
@@ -57,6 +60,7 @@ import {
 } from '../types/nido';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ShoppingCheckoutPanel } from './ShoppingCheckoutPanel';
+import { ShoppingPasteListPanel } from './ShoppingPasteListPanel';
 import { ShoppingTemplatesPanel } from './ShoppingTemplatesPanel';
 
 interface ShoppingListSectionProps {
@@ -119,6 +123,8 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
     null
   );
   const [templatesViewOpen, setTemplatesViewOpen] = useState(false);
+  const [pasteViewOpen, setPasteViewOpen] = useState(false);
+  const [customProductsOpen, setCustomProductsOpen] = useState(false);
 
   const [mercadonaCatalog, setMercadonaCatalog] = useState<LoadedMercadonaCatalog | null>(() =>
     getCachedMercadonaCatalogSync()
@@ -140,6 +146,7 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
   const [clearCheckedConfirmOpen, setClearCheckedConfirmOpen] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [favBusyId, setFavBusyId] = useState<string | null>(null);
+  const [removingCatalogId, setRemovingCatalogId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -197,6 +204,19 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
     [shoppingCatalog]
   );
 
+  const customHouseholdCatalogItems = useMemo(
+    () =>
+      [...shoppingCatalog]
+        .filter((item) => isCustomHouseholdCatalogItem(item))
+        .sort(
+          (a, b) =>
+            Number(Boolean(b.favorite)) - Number(Boolean(a.favorite)) ||
+            b.usageCount - a.usageCount ||
+            a.text.localeCompare(b.text, 'es')
+        ),
+    [shoppingCatalog]
+  );
+
   const mercadonaEntries = mercadonaCatalog?.items ?? [];
 
   const paginatedSuggestions = useMemo(
@@ -212,7 +232,12 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
   const suggestions = paginatedSuggestions.items;
 
   const wakeLockEnabled =
-    open && shoppingMode && keepScreenAwake && !checkoutSnapshots && !templatesViewOpen;
+    open &&
+    shoppingMode &&
+    keepScreenAwake &&
+    !checkoutSnapshots &&
+    !templatesViewOpen &&
+    !pasteViewOpen;
   const wakeLock = useScreenWakeLock(wakeLockEnabled);
 
   useEffect(() => {
@@ -237,6 +262,8 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
       setDuplicatePrompt(null);
       setCheckoutSnapshots(null);
       setTemplatesViewOpen(false);
+      setPasteViewOpen(false);
+      setCustomProductsOpen(false);
       setKeepScreenAwake(false);
       setEditingItemId(null);
       setRememberSectionOverride(false);
@@ -358,7 +385,7 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
 
   const handleMergeDuplicate = async () => {
     if (!duplicatePrompt || !householdId || !currentUserProfile) return;
-    const { existing, qty, unit, text, meta } = duplicatePrompt;
+    const { existing, qty, unit, meta } = duplicatePrompt;
     const mergedQty = Math.min(999, roundCents((Number(existing.qty) || 1) + qty));
     setSubmitting(true);
     setError(null);
@@ -393,8 +420,8 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
       await repo.upsertShoppingCatalogItem(
         householdId,
         {
-          text,
-          defaultUnit: unit || existing.unit,
+          text: existing.text,
+          defaultUnit: existing.unit || unit,
           ...(existing.catalogId || meta.catalogId
             ? { catalogId: existing.catalogId || meta.catalogId }
             : {}),
@@ -513,6 +540,40 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
       setError(toUserFriendlyErrorMessage(err, 'No se pudo actualizar el favorito.'));
     } finally {
       setFavBusyId(null);
+    }
+  };
+
+  const handleStopSuggestingCustomProduct = async (catItem: ShoppingCatalogItem) => {
+    if (!householdId || !currentUserProfile || removingCatalogId) return;
+    setRemovingCatalogId(catItem.id);
+    setError(null);
+    const snapshot = { ...catItem };
+    try {
+      await repo.deleteShoppingCatalogItem(householdId, catItem.id);
+      scheduleUndo(
+        `«${snapshot.text}» ya no se sugerirá (tu lista y Mis listas no cambian)`,
+        async () => {
+          await repo.upsertShoppingCatalogItem(
+            householdId,
+            {
+              text: snapshot.text,
+              defaultUnit: snapshot.defaultUnit,
+              ...(typeof snapshot.favorite === 'boolean' ? { favorite: snapshot.favorite } : {}),
+              ...(snapshot.brand ? { brand: snapshot.brand } : {}),
+              ...(snapshot.format ? { format: snapshot.format } : {}),
+              ...(snapshot.section ? { section: snapshot.section } : {}),
+              sourceType: 'custom',
+            },
+            currentUserProfile
+          );
+        }
+      );
+    } catch (err) {
+      setError(
+        toUserFriendlyErrorMessage(err, 'No se pudo quitar el producto de las sugerencias.')
+      );
+    } finally {
+      setRemovingCatalogId(null);
     }
   };
 
@@ -735,6 +796,7 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
           ...(item.format ? { format: item.format } : {}),
           section: rememberSectionOverride ? editSection : catalogDefaultSection,
           ...(item.sourceType ? { sourceType: item.sourceType } : {}),
+          overwriteText: true,
         },
         currentUserProfile
       );
@@ -1065,7 +1127,9 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
                       ? 'Finalizar compra'
                       : templatesViewOpen
                         ? 'Mis listas'
-                        : 'Lista de la compra'}
+                        : pasteViewOpen
+                          ? 'Pegar lista'
+                          : 'Lista de la compra'}
                   </h1>
                 ) : (
                   <h2 id="shopping-list-title" className="font-display text-lg font-bold truncate">
@@ -1073,7 +1137,9 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
                       ? 'Finalizar compra'
                       : templatesViewOpen
                         ? 'Mis listas'
-                        : 'Lista de la compra'}
+                        : pasteViewOpen
+                          ? 'Pegar lista'
+                          : 'Lista de la compra'}
                   </h2>
                 )}
                 <p className="text-xs text-slate-600 dark:text-slate-400">
@@ -1083,7 +1149,9 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
                       } para pasar a gasto`
                     : templatesViewOpen
                       ? 'Listas reutilizables compartidas del hogar'
-                      : `${pendingItems.length} por comprar · ${checkedItems.length} en el carro`}
+                      : pasteViewOpen
+                        ? 'Interpreta una lista pegada y revísala antes de añadir'
+                        : `${pendingItems.length} por comprar · ${checkedItems.length} en el carro`}
                 </p>
               </div>
             </div>
@@ -1125,6 +1193,12 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
             <ShoppingTemplatesPanel
               onClose={() => setTemplatesViewOpen(false)}
               mercadonaEntries={mercadonaEntries}
+            />
+          ) : pasteViewOpen ? (
+            <ShoppingPasteListPanel
+              onClose={() => setPasteViewOpen(false)}
+              mercadonaEntries={mercadonaEntries}
+              mercadonaUnavailable={Boolean(catalogError) && mercadonaEntries.length === 0}
             />
           ) : (
             <>
@@ -1353,7 +1427,7 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
               className="relative space-y-2 shrink-0"
               ref={comboContainerRef}
             >
-              {/* Filtro por sección de supermercado (combinable con texto) */}
+              {/* Filtro por sección de supermercado + acceso directo a Pegar lista */}
               <div className="flex flex-wrap items-center gap-2">
                 <select
                   aria-label="Explorar catálogo por sección de supermercado"
@@ -1365,7 +1439,7 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
                       setSuggestionsOpen(true);
                     }
                   }}
-                  className="flex-1 min-w-[180px] min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
+                  className="flex-1 min-w-[165px] min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
                 >
                   <option value="todas">Sección de supermercado: Todas</option>
                   {SHOPPING_SECTIONS.map((sec) => (
@@ -1386,6 +1460,19 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
                     Ver todas
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSuggestionsOpen(false);
+                    setDuplicatePrompt(null);
+                    setEditingItemId(null);
+                    setPasteViewOpen(true);
+                  }}
+                  className="min-h-[44px] px-3 rounded-xl border border-[#0E5A64]/35 bg-[#0E5A64]/8 hover:bg-[#0E5A64]/15 text-[#0E5A64] dark:text-[#5EEAD4] text-xs font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5" />
+                  <span>Pegar lista</span>
+                </button>
               </div>
 
               {uiMode === 'avanzado' && (
@@ -1615,7 +1702,7 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
                                     {isMercadona
                                       ? 'Mercadona'
                                       : s.source === 'hogar'
-                                        ? 'Hogar'
+                                        ? 'Del hogar'
                                         : 'Básico'}
                                   </span>
                                 </span>
@@ -1648,54 +1735,140 @@ export const ShoppingListSection: React.FC<ShoppingListSectionProps> = ({
             </form>
           )}
 
-          {/* Favoritos y recientes del hogar (añadir en 1 toque + estrella favorita) */}
-          {!shoppingMode && quickCatalogItems.length > 0 && (
+          {/* Favoritos y recientes del hogar + gestión discreta de productos del hogar */}
+          {!shoppingMode && (quickCatalogItems.length > 0 || customHouseholdCatalogItems.length > 0) && (
             <div className="space-y-1.5 shrink-0">
-              <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                Favoritos y recientes
-              </p>
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                {quickCatalogItems.map((catItem) => {
-                  const busyFav = favBusyId === catItem.id;
-                  return (
-                    <div
-                      key={catItem.id}
-                      className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F6F8F8] dark:bg-slate-900/60 shrink-0 overflow-hidden"
-                    >
-                      <button
-                        type="button"
-                        disabled={submitting}
-                        onClick={() => void handleQuickAddCatalogItem(catItem)}
-                        className="min-h-[44px] pl-3 pr-2 text-xs font-semibold text-[#0F1F24] dark:text-[#F0F5F6] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1 max-w-[170px]"
-                        title={`Añadir ${catItem.text}`}
-                      >
-                        <Plus className="w-3.5 h-3.5 text-[#0E5A64] dark:text-[#5EEAD4] shrink-0" />
-                        <span className="truncate">{catItem.text}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyFav}
-                        aria-label={
-                          catItem.favorite
-                            ? `Quitar ${catItem.text} de favoritos`
-                            : `Marcar ${catItem.text} como favorito`
-                        }
-                        aria-pressed={Boolean(catItem.favorite)}
-                        onClick={() => void handleToggleFavorite(catItem)}
-                        className="min-h-[44px] min-w-[44px] px-1.5 flex items-center justify-center text-slate-400 hover:text-amber-500"
-                      >
-                        <Star
-                          className={`w-3.5 h-3.5 ${
-                            catItem.favorite
-                              ? 'text-amber-500 fill-amber-500'
-                              : ''
-                          }`}
-                        />
-                      </button>
-                    </div>
-                  );
-                })}
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  Favoritos y recientes
+                </p>
+                {customHouseholdCatalogItems.length > 0 && (
+                  <button
+                    type="button"
+                    aria-expanded={customProductsOpen}
+                    onClick={() => setCustomProductsOpen((v) => !v)}
+                    className="min-h-[36px] px-2.5 rounded-lg text-[11px] font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:bg-[#0E5A64]/10 transition-colors"
+                  >
+                    {customProductsOpen
+                      ? 'Ocultar productos del hogar'
+                      : `Productos del hogar (${customHouseholdCatalogItems.length})`}
+                  </button>
+                )}
               </div>
+
+              {quickCatalogItems.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  {quickCatalogItems.map((catItem) => {
+                    const busyFav = favBusyId === catItem.id;
+                    return (
+                      <div
+                        key={catItem.id}
+                        className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F6F8F8] dark:bg-slate-900/60 shrink-0 overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => void handleQuickAddCatalogItem(catItem)}
+                          className="min-h-[44px] pl-3 pr-2 text-xs font-semibold text-[#0F1F24] dark:text-[#F0F5F6] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1 max-w-[170px]"
+                          title={`Añadir ${catItem.text}`}
+                        >
+                          <Plus className="w-3.5 h-3.5 text-[#0E5A64] dark:text-[#5EEAD4] shrink-0" />
+                          <span className="truncate">{catItem.text}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyFav}
+                          aria-label={
+                            catItem.favorite
+                              ? `Quitar ${catItem.text} de favoritos`
+                              : `Marcar ${catItem.text} como favorito`
+                          }
+                          aria-pressed={Boolean(catItem.favorite)}
+                          onClick={() => void handleToggleFavorite(catItem)}
+                          className="min-h-[44px] min-w-[44px] px-1.5 flex items-center justify-center text-slate-400 hover:text-amber-500"
+                        >
+                          <Star
+                            className={`w-3.5 h-3.5 ${
+                              catItem.favorite
+                                ? 'text-amber-500 fill-amber-500'
+                                : ''
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {customProductsOpen && customHouseholdCatalogItems.length > 0 && (
+                <div
+                  role="region"
+                  aria-label="Productos propios recordados del hogar"
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F6F8F8] dark:bg-slate-900/60 p-2.5 space-y-2"
+                >
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Productos propios guardados para sugerir a ambos miembros. «Dejar de sugerir» no
+                    los borra de la lista activa ni de Mis listas.
+                  </p>
+                  <ul className="max-h-44 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800">
+                    {customHouseholdCatalogItems.map((catItem) => {
+                      const busyRemove = removingCatalogId === catItem.id;
+                      const busyFav = favBusyId === catItem.id;
+                      return (
+                        <li
+                          key={catItem.id}
+                          className="py-1.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                            <span className="text-xs font-semibold text-[#0F1F24] dark:text-[#F0F5F6] truncate">
+                              {catItem.text}
+                            </span>
+                            {catItem.defaultUnit && (
+                              <span className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 text-[10px] font-semibold text-slate-600 dark:text-slate-300 shrink-0">
+                                {catItem.defaultUnit}
+                              </span>
+                            )}
+                            <span className="px-1.5 py-0.5 rounded bg-[#0E5A64]/12 text-[#0E5A64] dark:text-[#5EEAD4] text-[10px] font-bold shrink-0">
+                              Del hogar
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={busyFav}
+                              aria-label={
+                                catItem.favorite
+                                  ? `Quitar ${catItem.text} de favoritos`
+                                  : `Marcar ${catItem.text} como favorito`
+                              }
+                              aria-pressed={Boolean(catItem.favorite)}
+                              onClick={() => void handleToggleFavorite(catItem)}
+                              className="min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-slate-400 hover:text-amber-500"
+                            >
+                              <Star
+                                className={`w-3.5 h-3.5 ${
+                                  catItem.favorite ? 'text-amber-500 fill-amber-500' : ''
+                                }`}
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyRemove}
+                              aria-label={`Dejar de sugerir ${catItem.text}`}
+                              onClick={() => void handleStopSuggestingCustomProduct(catItem)}
+                              className="min-h-[44px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#132025] text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-[#B42318] hover:border-[#B42318]/40 inline-flex items-center gap-1 disabled:opacity-40"
+                            >
+                              <EyeOff className="w-3.5 h-3.5" />
+                              <span>Dejar de sugerir</span>
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
             </div>
           )}
 

@@ -1,6 +1,9 @@
 import {
   MAX_LENGTHS,
   SHOPPING_SECTIONS,
+  type AccountMovementAccount,
+  type AccountMovementKind,
+  type AccountSameDayPolicy,
   type NidoBackupV1,
   type SavingsPlanAdjustmentKind,
   type SavingsPlanAllocation,
@@ -13,6 +16,10 @@ import {
   sanitizeHabitualSavingsPlan,
 } from './savingsPlan';
 import { sanitizeHouseholdIncomeConfig } from './incomeProfile';
+import {
+  sanitizeHouseholdExpenseSplitRules,
+  sanitizeRecurringSplitRule,
+} from './expenseSplitRules';
 import {
   buildCategoryBudgetDocId,
   isCustomCategoryId,
@@ -180,6 +187,21 @@ export function validateAndMigrateBackup(raw: unknown): NidoBackupV1 {
       incomeConfig = sanitizeHouseholdIncomeConfig(raw.incomeConfig, { incomeA, incomeB });
     } else {
       throw new Error('Campo inválido (incomeConfig) en la copia.');
+    }
+  }
+
+  let expenseSplitRules: NidoBackupV1['expenseSplitRules'] = undefined;
+  if (raw.expenseSplitRules !== undefined) {
+    if (raw.expenseSplitRules === null) {
+      expenseSplitRules = null;
+    } else if (isObj(raw.expenseSplitRules)) {
+      const sanitizedRules = sanitizeHouseholdExpenseSplitRules(raw.expenseSplitRules);
+      if (!sanitizedRules) {
+        throw new Error('Campo inválido (expenseSplitRules) en la copia.');
+      }
+      expenseSplitRules = sanitizedRules;
+    } else {
+      throw new Error('Campo inválido (expenseSplitRules) en la copia.');
     }
   }
 
@@ -361,6 +383,46 @@ export function validateAndMigrateBackup(raw: unknown): NidoBackupV1 {
     }
   }
 
+  const parseOpeningBalanceField = (
+    rawVal: unknown,
+    fieldName: string
+  ): NidoBackupV1['commonAccountOpeningBalance'] => {
+    if (rawVal === undefined) return undefined;
+    if (rawVal === null) return null;
+    if (!isObj(rawVal)) {
+      throw new Error(`${fieldName} inválido en la copia.`);
+    }
+    const refDate = assertStr(rawVal.referenceDate, `${fieldName}.referenceDate`, 10, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(refDate)) {
+      throw new Error(`Fecha inválida en ${fieldName}.referenceDate (esperado YYYY-MM-DD).`);
+    }
+    const rawPolicy = String(rawVal.sameDayPolicy ?? 'included_in_opening');
+    if (rawPolicy !== 'included_in_opening' && rawPolicy !== 'count_after_opening') {
+      throw new Error(`Política del mismo día inválida en ${fieldName}.sameDayPolicy.`);
+    }
+    return {
+      amount: roundCents(assertNonNegNum(rawVal.amount, `${fieldName}.amount`)),
+      referenceDate: refDate,
+      sameDayPolicy: rawPolicy as AccountSameDayPolicy,
+      configuredBy: assertStr(rawVal.configuredBy ?? 'backup', `${fieldName}.configuredBy`, 128, 1),
+      configuredAt: assertStr(
+        rawVal.configuredAt ?? new Date().toISOString(),
+        `${fieldName}.configuredAt`,
+        64,
+        1
+      ),
+    };
+  };
+
+  const commonAccountOpeningBalance = parseOpeningBalanceField(
+    raw.commonAccountOpeningBalance,
+    'commonAccountOpeningBalance'
+  );
+  const savingsAccountOpeningBalance = parseOpeningBalanceField(
+    raw.savingsAccountOpeningBalance,
+    'savingsAccountOpeningBalance'
+  );
+
   const initialCosts = arr('initialCosts').map((item, idx) => {
     if (!isObj(item)) throw new Error(`initialCosts[${idx}] inválido.`);
     const cat = String(item.category);
@@ -460,6 +522,14 @@ export function validateAndMigrateBackup(raw: unknown): NidoBackupV1 {
       const sorted = Array.from(cleanSet).sort();
       if (sorted.length > 0) skippedMonths = sorted;
     }
+    let splitRule: NidoBackupV1['recurring'][number]['splitRule'] = undefined;
+    if (item.splitRule !== undefined && item.splitRule !== null) {
+      const cleanRule = sanitizeRecurringSplitRule(item.splitRule);
+      if (!cleanRule) {
+        throw new Error(`splitRule inválido en recurring[${idx}].`);
+      }
+      splitRule = cleanRule;
+    }
     return {
       id: assertStr(item.id, `recurring[${idx}].id`, 128, 1),
       concept: assertStr(item.concept, `recurring[${idx}].concept`, 120, 1),
@@ -469,6 +539,7 @@ export function validateAndMigrateBackup(raw: unknown): NidoBackupV1 {
       dayOfMonth: day,
       ...(startMonth ? { startMonth } : {}),
       ...(skippedMonths ? { skippedMonths } : {}),
+      ...(splitRule ? { splitRule } : {}),
       splitOverride,
       paidByDefault: normalizePayer(item.paidByDefault, `recurring[${idx}].paidByDefault`),
       active: item.active,
@@ -494,6 +565,9 @@ export function validateAndMigrateBackup(raw: unknown): NidoBackupV1 {
       item.createdBy !== undefined
         ? assertStr(item.createdBy, `transactions[${idx}].createdBy`, 128)
         : '';
+    if (item.chargeConfirmed !== undefined && typeof item.chargeConfirmed !== 'boolean') {
+      throw new Error(`chargeConfirmed inválido en transactions[${idx}].`);
+    }
     return {
       id: assertStr(item.id, `transactions[${idx}].id`, 128, 1),
       monthKey: assertMonthKey(item.monthKey, `transactions[${idx}].monthKey`),
@@ -512,6 +586,9 @@ export function validateAndMigrateBackup(raw: unknown): NidoBackupV1 {
       isPrivate,
       createdBy,
       notes: assertStr(item.notes ?? '', `transactions[${idx}].notes`, 500),
+      ...(typeof item.chargeConfirmed === 'boolean'
+        ? { chargeConfirmed: item.chargeConfirmed }
+        : {}),
     };
   });
 
@@ -610,6 +687,75 @@ export function validateAndMigrateBackup(raw: unknown): NidoBackupV1 {
       note: assertStr(item.note ?? '', `goalMovements[${idx}].note`, 240),
     };
   });
+
+  let accountMovements: NidoBackupV1['accountMovements'] = undefined;
+  if (raw.accountMovements !== undefined) {
+    if (!Array.isArray(raw.accountMovements)) {
+      throw new Error('accountMovements inválido en la copia.');
+    }
+    accountMovements = raw.accountMovements.map((item, idx) => {
+      if (!isObj(item)) throw new Error(`accountMovements[${idx}] inválido.`);
+      const account = String(item.account);
+      if (account !== 'cuenta_comun' && account !== 'ahorro') {
+        throw new Error(`Cuenta inválida en accountMovements[${idx}].`);
+      }
+      const kind = String(item.kind);
+      if (kind !== 'aportacion' && kind !== 'retirada') {
+        throw new Error(`Tipo inválido en accountMovements[${idx}].`);
+      }
+      const amt = roundCents(assertNonNegNum(item.amount, `accountMovements[${idx}].amount`));
+      if (amt <= 0) {
+        throw new Error(`El movimiento de cuenta ${idx} debe tener importe mayor que 0.`);
+      }
+      const dateStr = assertStr(item.date, `accountMovements[${idx}].date`, 10, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+        throw new Error(`Fecha inválida en accountMovements[${idx}].date.`);
+      }
+      const derivedMonthKey = dateStr.slice(0, 7);
+      const monthKey =
+        item.monthKey !== undefined && item.monthKey !== ''
+          ? assertMonthKey(item.monthKey, `accountMovements[${idx}].monthKey`)
+          : derivedMonthKey;
+      if (monthKey !== derivedMonthKey) {
+        throw new Error(`monthKey no coincide con la fecha en accountMovements[${idx}].`);
+      }
+      const rawOrigin = item.contributorOrigin;
+      if (rawOrigin !== undefined && rawOrigin !== 'member' && rawOrigin !== 'other') {
+        throw new Error(`Origen inválido en accountMovements[${idx}].contributorOrigin.`);
+      }
+      const contributorOrigin: 'member' | 'other' = rawOrigin === 'other' ? 'other' : 'member';
+      if (contributorOrigin === 'other' && kind !== 'aportacion') {
+        throw new Error(`Una retirada en accountMovements[${idx}] no puede tener origen "Otros".`);
+      }
+      const contributorUid =
+        contributorOrigin === 'other'
+          ? ''
+          : assertStr(item.contributorUid, `accountMovements[${idx}].contributorUid`, 128, 1);
+      const recordedByUid = assertStr(
+        item.recordedByUid ?? (contributorOrigin === 'member' ? item.contributorUid : ''),
+        `accountMovements[${idx}].recordedByUid`,
+        128,
+        1
+      );
+      const updatedByUid =
+        item.updatedByUid !== undefined && item.updatedByUid !== ''
+          ? assertStr(item.updatedByUid, `accountMovements[${idx}].updatedByUid`, 128, 1)
+          : undefined;
+      return {
+        id: assertStr(item.id, `accountMovements[${idx}].id`, 128, 1),
+        account: account as AccountMovementAccount,
+        kind: kind as AccountMovementKind,
+        amount: amt,
+        date: dateStr,
+        monthKey,
+        ...(contributorOrigin === 'other' ? { contributorOrigin: 'other' as const } : {}),
+        contributorUid,
+        recordedByUid,
+        ...(updatedByUid ? { updatedByUid } : {}),
+        note: assertStr(item.note ?? '', `accountMovements[${idx}].note`, MAX_LENGTHS.movementNote),
+      };
+    });
+  }
 
   let savingsPlans: NidoBackupV1['savingsPlans'] = undefined;
   if (raw.savingsPlans !== undefined) {
@@ -859,6 +1005,7 @@ export function validateAndMigrateBackup(raw: unknown): NidoBackupV1 {
       currency: 'EUR',
     },
     ...(incomeConfig !== undefined ? { incomeConfig } : {}),
+    ...(expenseSplitRules !== undefined ? { expenseSplitRules } : {}),
     ...(habitualSavingsPlan !== undefined ? { habitualSavingsPlan } : {}),
     ...(mudanzaCompleted !== undefined
       ? {
@@ -871,6 +1018,8 @@ export function validateAndMigrateBackup(raw: unknown): NidoBackupV1 {
     ...(categoryColors ? { categoryColors } : {}),
     ...(commonAccountPlannedCategories !== undefined ? { commonAccountPlannedCategories } : {}),
     ...(commonAccountManualBalance !== undefined ? { commonAccountManualBalance } : {}),
+    ...(commonAccountOpeningBalance !== undefined ? { commonAccountOpeningBalance } : {}),
+    ...(savingsAccountOpeningBalance !== undefined ? { savingsAccountOpeningBalance } : {}),
     ...(customCategories ? { customCategories } : {}),
     ...(categoryBudgets ? { categoryBudgets } : {}),
     initialCosts,
@@ -882,6 +1031,7 @@ export function validateAndMigrateBackup(raw: unknown): NidoBackupV1 {
     monthClosures,
     goals,
     goalMovements,
+    ...(accountMovements ? { accountMovements } : {}),
     ...(savingsPlans ? { savingsPlans } : {}),
     ...(shopping ? { shopping } : {}),
     ...(shoppingCatalog ? { shoppingCatalog } : {}),

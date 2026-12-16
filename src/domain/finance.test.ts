@@ -40,6 +40,19 @@ import {
   suggestKeywordTokenFromDescription,
 } from './csvImport';
 import {
+  buildStatementPreviewRows,
+  classifyBankRowState,
+  detectCsvSignConvention,
+  detectStatementDateBounds,
+  evaluateOpeningIntervalStatus,
+  extractDistinctProducts,
+  guessStatementColumnMapping,
+  parseStatementCsvLocally,
+  reconcileStatementWithNido,
+  repairUtf8Mojibake,
+  suggestProductFilterForAccount,
+} from './csvBalanceReview';
+import {
   findMatchingRecurringForPreset,
   RECURRING_CATALOG_PRESETS,
   RECURRING_CATALOG_SEED_VERSION,
@@ -77,6 +90,13 @@ import {
   splitAmountExactCents,
 } from './commonAccountRadar';
 import {
+  buildRentByIncomePresetPreview,
+  computeSalarySplitInfo,
+  RENT_CATEGORY_ID,
+  resolveExpenseSplit,
+  resolveSimpleSharedSplitPresentation,
+} from './expenseSplitRules';
+import {
   buildGuidedClosePendingItems,
   buildNextMonthBudgetCopyPlan,
   computeGuidedCloseReview,
@@ -90,6 +110,19 @@ import {
   extractAvailableYears,
 } from './annualBalance';
 import { computeMonthlyPlanSummary } from './monthlyPlanning';
+import { computeMonthlyInsights, formatEURCompact } from './monthlyInsights';
+import {
+  computeMonthSimulation,
+  parseOptionalNonNegativeAmount,
+} from './monthSimulator';
+import {
+  buildGeminiExportPrompt,
+  computePersonExpenseMetrics,
+  executeAskNidoQuery,
+  getAskNidoSelectableCategories,
+  isRetiredLocalModelCacheName,
+  parseAskNidoRuleIntent,
+} from './askNido';
 import {
   buildExtraSavingsPlan,
   buildInitialSavingsPlanDraft,
@@ -114,11 +147,26 @@ import {
 } from './incomeProfile';
 import {
   buildSafeFirestoreErrorInfo,
+  classifyCheckoutFirestoreError,
   FirestoreAppError,
   formatFirestoreFailureForUser,
   OperationType,
   sanitizeFirestorePath,
 } from '../services/firestoreError';
+import {
+  allocateSavingsBalanceByPriority,
+  computeAccountBalanceCheck,
+  computeCommonAccountBalance,
+  computeContributionSuggestion,
+  computeMyMonthlyContributions,
+  computeSavingsAccountState,
+  computeSavingsAccountTransitionPreview,
+  evaluateContributionEditOpeningImpact,
+  generateAccountMovementId,
+  isTransactionPendingChargeConfirmation,
+  isValidAccountMovementId,
+  resolveAccountMovementOrigin,
+} from './accountBalances';
 import { buildRecurringIcsCalendar } from './icsExport';
 import { getDueNotificationsForDevice } from './localNotifications';
 import {
@@ -135,6 +183,8 @@ import {
   formatShoppingQtyUnit,
   groupShoppingItemsBySection,
   inferShoppingSection,
+  isCustomHouseholdCatalogItem,
+  normalizeShoppingSearchText,
   preindexMercadonaCatalog,
   resolveEffectiveShoppingSection,
   resolveShoppingProductKey,
@@ -142,6 +192,11 @@ import {
   searchShoppingSuggestionsPaginated,
   type StaticMercadonaCatalogEntry,
 } from './shoppingCatalog';
+import {
+  parsePastedShoppingList,
+  planPastedShoppingImport,
+  type PastedShoppingDraftRow,
+} from './shoppingPasteParser';
 import { planApplyShoppingTemplate } from './shoppingTemplates';
 import {
   CATEGORY_ICON_KEYS,
@@ -171,6 +226,7 @@ import {
   executeShoppingCheckout,
   generateShoppingCheckoutId,
   isShoppingItemSafeForCrossDeviceCleanup,
+  isShoppingItemUnchangedForCheckout,
   isValidShoppingCheckoutId,
   loadLocalPendingCheckout,
   reconcileShoppingItemsForCleanup,
@@ -194,6 +250,8 @@ import {
 import { DemoHouseholdRepository } from '../repositories/DemoHouseholdRepository';
 import {
   COMMON_ACCOUNT_ID,
+  type AccountMovement,
+  type AccountOpeningBalance,
   type ChecklistItem,
   type CustomCategory,
   type FurnitureItem,
@@ -8132,6 +8190,5706 @@ test('66. Diagnóstico de errores de Firestore sin PII (sin emails, UIDs, JSON a
   assert.ok(!formatted.includes('alice@example.com'));
   assert.equal(sanitizeFirestorePath('households/abc/activity/xyz'), 'households/{id}/activity/{id}');
 });
+
+test('67. Reglas de reparto por categoría y plantilla: casos de aceptación (690/510, 700/500, histórico inmutable y ahorro 180/120)', () => {
+  const settings6040 = {
+    splitMode: 'income' as const,
+    presetA: 80, // Intencionadamente distinto: «Según salarios» NUNCA debe leer presetA
+    presetB: 20,
+    incomeA: 1800,
+    incomeB: 1200,
+    currency: 'EUR' as const,
+  };
+  const rulesRentByIncome = {
+    defaultRule: 'equal' as const,
+    byCategory: { [RENT_CATEGORY_ID]: 'income' as const },
+    updatedBy: 'uid_alex',
+    updatedAt: '2027-03-01T10:00:00.000Z',
+  };
+
+  // Verificar que «Según salarios» calcula estrictamente desde ingresos efectivos (60/40), no presetA (80/20)
+  const salaryInfo = computeSalarySplitInfo(settings6040, null);
+  assert.equal(salaryInfo.hasValidSalaries, true);
+  assert.equal(salaryInfo.pctA, 60);
+  assert.equal(salaryInfo.pctB, 40);
+
+  const recAlquiler: RecurringExpense = {
+    id: 'rec_alq',
+    concept: 'Alquiler piso',
+    category: 'alquiler',
+    amount: 900,
+    frequency: 'mensual',
+    dayOfMonth: 1,
+    startMonth: '2027-01',
+    splitOverride: null,
+    splitRule: 'category',
+    paidByDefault: COMMON_ACCOUNT_ID,
+    active: true,
+    createdAt: '2027-01-01T00:00:00.000Z',
+    updatedAt: '2027-01-01T00:00:00.000Z',
+  };
+  const recLuz: RecurringExpense = {
+    id: 'rec_luz',
+    concept: 'Luz hogar',
+    category: 'luz',
+    amount: 100,
+    frequency: 'mensual',
+    dayOfMonth: 10,
+    startMonth: '2027-01',
+    splitOverride: null,
+    splitRule: 'category',
+    paidByDefault: COMMON_ACCOUNT_ID,
+    active: true,
+    createdAt: '2027-01-01T00:00:00.000Z',
+    updatedAt: '2027-01-01T00:00:00.000Z',
+  };
+  const recOtros: RecurringExpense = {
+    id: 'rec_fibra',
+    concept: 'Internet y comunidad',
+    category: 'internet',
+    amount: 200,
+    frequency: 'mensual',
+    dayOfMonth: 12,
+    startMonth: '2027-01',
+    splitOverride: null,
+    splitRule: 'category',
+    paidByDefault: COMMON_ACCOUNT_ID,
+    active: true,
+    createdAt: '2027-01-01T00:00:00.000Z',
+    updatedAt: '2027-01-01T00:00:00.000Z',
+  };
+
+  // Caso 1: Salarios 60/40, alquiler 900 € (según salarios), resto 300 € (50/50), todo Cuenta común -> A = 690 €, B = 510 €
+  const radarBase = computeCommonAccountRadar(
+    '2027-03',
+    [],
+    [recAlquiler, recLuz, recOtros],
+    60,
+    {
+      todayISO: '2027-03-01',
+      expenseSplitRules: rulesRentByIncome,
+      settings: settings6040,
+      incomeConfig: null,
+    }
+  );
+  assert.equal(radarBase.totalMonthlyNeed, 1200);
+  assert.equal(radarBase.monthlyShareA, 690);
+  assert.equal(radarBase.monthlyShareB, 510);
+  assert.equal(radarBase.usesExpenseSplitRules, true);
+  assert.equal(radarBase.hasMissingSalaryData, false);
+  assert.equal(radarBase.breakdownItems.length, 3);
+  assert.equal(
+    roundCents(radarBase.breakdownItems.reduce((s, it) => s + it.shareA, 0)),
+    radarBase.monthlyShareA
+  );
+  assert.equal(
+    roundCents(radarBase.breakdownItems.reduce((s, it) => s + it.shareB, 0)),
+    radarBase.monthlyShareB
+  );
+
+  // Caso 2: Cambiar un recibo pendiente de 100 € dentro de esos 300 € de 50/50 a «Según salarios» -> A = 700 €, B = 500 €
+  const recLuzIncome: RecurringExpense = { ...recLuz, splitRule: 'income' };
+  const radarChangedPending = computeCommonAccountRadar(
+    '2027-03',
+    [],
+    [recAlquiler, recLuzIncome, recOtros],
+    60,
+    {
+      todayISO: '2027-03-01',
+      expenseSplitRules: rulesRentByIncome,
+      settings: settings6040,
+      incomeConfig: null,
+    }
+  );
+  assert.equal(radarChangedPending.totalMonthlyNeed, 1200);
+  assert.equal(radarChangedPending.monthlyShareA, 700);
+  assert.equal(radarChangedPending.monthlyShareB, 500);
+
+  // Caso 3: Si ese recibo de 100 € YA estaba registrado al 50/50, cambiar la plantilla NO altera el movimiento registrado -> sigue 690 € / 510 €
+  const txLuzRegistered = makeTx({
+    id: 'tx_luz_reg',
+    monthKey: '2027-03',
+    concept: 'Luz hogar',
+    category: 'luz',
+    amount: 100,
+    date: '2027-03-10',
+    paidBy: COMMON_ACCOUNT_ID,
+    recurringId: 'rec_luz',
+    splitPctA: 50,
+  });
+  const radarImmutable = computeCommonAccountRadar(
+    '2027-03',
+    [txLuzRegistered],
+    [recAlquiler, recLuzIncome, recOtros],
+    60,
+    {
+      todayISO: '2027-03-15',
+      expenseSplitRules: rulesRentByIncome,
+      settings: settings6040,
+      incomeConfig: null,
+    }
+  );
+  assert.equal(radarImmutable.totalMonthlyNeed, 1200);
+  assert.equal(radarImmutable.monthlyShareA, 690);
+  assert.equal(radarImmutable.monthlyShareB, 510);
+  const regBreakdown = radarImmutable.breakdownItems.find((i) => i.kind === 'registered');
+  assert.ok(regBreakdown);
+  assert.equal(regBreakdown.splitPctA, 50);
+  assert.equal(regBreakdown.shareA, 50);
+  assert.equal(regBreakdown.shareB, 50);
+
+  // Caso 4: Plan de ahorro de 300 € al 60/40 -> mantiene A = 180 €, B = 120 € mientras gastos sigue 690 € / 510 €
+  const goalColchon: SavingsGoal = {
+    id: 'g_colchon',
+    name: 'Colchón',
+    type: 'emergencia',
+    targetAmount: 6000,
+    targetDate: '2028-03-01',
+    icon: 'shield',
+    color: '#0E5A64',
+    archived: false,
+    createdAt: '2027-01-01T00:00:00.000Z',
+    updatedAt: '2027-01-01T00:00:00.000Z',
+  };
+  const plan300: MonthlySavingsPlan = {
+    monthKey: '2027-03',
+    targetAmount: 300,
+    allocations: [{ goalId: 'g_colchon', plannedAmount: 300, priority: 1 }],
+    updatedBy: 'uid_alex',
+    updatedAt: '2027-03-01T00:00:00.000Z',
+  };
+  const savingsEval = evaluateMonthlySavingsPlan({
+    monthKey: '2027-03',
+    plan: plan300,
+    goals: [goalColchon],
+    movements: [],
+  });
+  const contrib = computeMonthlyHouseholdContributions({
+    monthKey: '2027-03',
+    commonAccountRadar: radarBase,
+    savingsEvaluation: savingsEval,
+    effectiveSplitPctA: 60,
+    goalMovements: [],
+    memberAUid: 'uid_alex',
+    memberBUid: 'uid_marta',
+  });
+  assert.equal(contrib.expenses.total, 1200);
+  assert.equal(contrib.expenses.shareA, 690);
+  assert.equal(contrib.expenses.shareB, 510);
+  assert.equal(contrib.expenses.usesExpenseSplitRules, true);
+  assert.equal(contrib.savings.totalPlanned, 300);
+  assert.equal(contrib.savings.shareA, 180);
+  assert.equal(contrib.savings.shareB, 120);
+});
+
+test('68. Reglas de reparto: prioridades, categorías personalizadas, override legado 0%, ingresos sin configurar y propuesta rápida', () => {
+  const settings6040 = {
+    splitMode: 'income' as const,
+    presetA: 50,
+    presetB: 50,
+    incomeA: 1800,
+    incomeB: 1200,
+    currency: 'EUR' as const,
+  };
+  const rulesWithCustom = {
+    defaultRule: 'equal' as const,
+    byCategory: {
+      alquiler: 'income' as const,
+      cat_guarderia: 'income' as const,
+    },
+    updatedBy: 'uid_alex',
+    updatedAt: '2027-03-01T10:00:00.000Z',
+  };
+
+  // 1) Prioridad 1: reparto explícito en el gasto gana a todo (incluso 0%)
+  const rExplicitZero = resolveExpenseSplit({
+    categoryId: 'alquiler',
+    explicitSplitPctA: 0,
+    recurring: { splitOverride: 75, splitRule: 'income' },
+    expenseSplitRules: rulesWithCustom,
+    settings: settings6040,
+  });
+  assert.equal(rExplicitZero.source, 'explicit');
+  assert.equal(rExplicitZero.splitPctA, 0);
+  assert.equal(rExplicitZero.splitPctB, 100);
+
+  // 2) Prioridad 2a: splitOverride numérico legado en plantilla (respetando 0% como válido)
+  const rLegacyZero = resolveExpenseSplit({
+    categoryId: 'alquiler',
+    recurring: { splitOverride: 0, splitRule: null },
+    expenseSplitRules: rulesWithCustom,
+    settings: settings6040,
+  });
+  assert.equal(rLegacyZero.source, 'template_override');
+  assert.equal(rLegacyZero.splitPctA, 0);
+  assert.equal(rLegacyZero.splitPctB, 100);
+
+  // 3) Prioridad 2b: splitRule de plantilla gana a categoría
+  const rTplEqual = resolveExpenseSplit({
+    categoryId: 'alquiler',
+    recurring: { splitOverride: null, splitRule: 'equal' },
+    expenseSplitRules: rulesWithCustom,
+    settings: settings6040,
+  });
+  assert.equal(rTplEqual.source, 'template_rule');
+  assert.equal(rTplEqual.splitPctA, 50);
+
+  // 4) Prioridad 3: categoría personalizada activa en byCategory y margen variable planificado
+  const rCustomCat = resolveExpenseSplit({
+    categoryId: 'cat_guarderia',
+    recurring: { splitOverride: null, splitRule: 'category' },
+    expenseSplitRules: rulesWithCustom,
+    settings: settings6040,
+  });
+  assert.equal(rCustomCat.source, 'category_rule');
+  assert.equal(rCustomCat.splitPctA, 60);
+
+  const budgetWithCustom: MonthlyBudget = {
+    monthKey: '2027-03',
+    limits: {
+      supermercado: 200, // regla general 50/50 -> 100/100
+      cat_guarderia: 100, // excepción income 60/40 -> 60/40
+    },
+    updatedAt: '2027-03-01T00:00:00.000Z',
+  };
+  const radarVar = computeCommonAccountRadar('2027-03', [], [], 60, {
+    todayISO: '2027-03-01',
+    budget: budgetWithCustom,
+    plannedCommonCategoryIds: ['supermercado', 'cat_guarderia'],
+    expenseSplitRules: rulesWithCustom,
+    settings: settings6040,
+  });
+  assert.equal(radarVar.totalMonthlyNeed, 300);
+  assert.equal(radarVar.monthlyShareA, 160); // 100 + 60
+  assert.equal(radarVar.monthlyShareB, 140); // 100 + 40
+  assert.equal(radarVar.breakdownItems.length, 2);
+
+  // 5) Ingresos sin configurar (suma <= 0): avisa explícitamente (missingSalaryData = true)
+  const noIncomeSettings = {
+    splitMode: 'income' as const,
+    presetA: 70,
+    presetB: 30,
+    incomeA: 0,
+    incomeB: 0,
+    currency: 'EUR' as const,
+  };
+  const rMissing = resolveExpenseSplit({
+    categoryId: 'alquiler',
+    expenseSplitRules: rulesWithCustom,
+    settings: noIncomeSettings,
+  });
+  assert.equal(rMissing.missingSalaryData, true);
+  assert.equal(rMissing.appliedRule, 'income');
+
+  const radarMissing = computeCommonAccountRadar('2027-03', [], [], 50, {
+    todayISO: '2027-03-01',
+    budget: { monthKey: '2027-03', limits: { alquiler: 800 }, updatedAt: '' },
+    plannedCommonCategoryIds: ['alquiler'],
+    expenseSplitRules: rulesWithCustom,
+    settings: noIncomeSettings,
+  });
+  assert.equal(radarMissing.hasMissingSalaryData, true);
+
+  // 6) Propuesta rápida «Alquiler según salarios y resto a medias» conserva excepciones previas
+  const preview = buildRentByIncomePresetPreview(
+    {
+      defaultRule: 'income',
+      byCategory: { cat_guarderia: 'equal', alquiler: 'equal' },
+      updatedBy: 'uid_alex',
+      updatedAt: '2027-03-01T00:00:00.000Z',
+    },
+    computeSalarySplitInfo(settings6040, null)
+  );
+  assert.equal(preview.proposedDefaultRule, 'equal');
+  assert.equal(preview.proposedByCategory[RENT_CATEGORY_ID], 'income');
+  assert.equal(preview.proposedByCategory.cat_guarderia, 'equal');
+  assert.equal(preview.preservedExceptions.length, 1);
+  assert.equal(preview.missingSalaryData, false);
+});
+
+test('69. Reglas de reparto: DemoHouseholdRepository, materialización, meses cerrados y compatibilidad de backups antiguos/nuevos', async () => {
+  const repo = new DemoHouseholdRepository();
+  const hid = 'demo_hogar_santsadurni';
+  const actor = { uid: 'demo_alex', displayName: 'Alex', photoURL: '' };
+
+  let currentHousehold: Household | null = null;
+  let currentActivity: Array<{ summary: string }> = [];
+  const unsubH = repo.subscribeHousehold(hid, (h) => {
+    currentHousehold = h;
+  });
+  const unsubA = repo.subscribeActivity(hid, 30, (a) => {
+    currentActivity = a;
+  });
+
+  // Guardar reglas por categoría y verificar actividad neutral sin cifras salariales
+  await repo.updateExpenseSplitRules(
+    hid,
+    { defaultRule: 'equal', byCategory: { alquiler: 'income' } },
+    actor
+  );
+  assert.equal((currentHousehold as Household | null)?.expenseSplitRules?.defaultRule, 'equal');
+  assert.equal(
+    (currentHousehold as Household | null)?.expenseSplitRules?.byCategory?.alquiler,
+    'income'
+  );
+  assert.ok(currentActivity[0]?.summary.includes('reglas de reparto'));
+
+  // Guardar plantilla con splitRule 'income' en Cuenta común y materializar guardando splitPctA resuelto
+  const recId = await repo.upsertRecurring(
+    hid,
+    {
+      concept: 'Recibo test regla',
+      category: 'internet',
+      amount: 100,
+      frequency: 'mensual',
+      dayOfMonth: 5,
+      startMonth: '2027-04',
+      splitOverride: null,
+      splitRule: 'income',
+      paidByDefault: COMMON_ACCOUNT_ID,
+      active: true,
+    },
+    actor
+  );
+  let allRecs: RecurringExpense[] = [];
+  repo.subscribeRecurring(hid, (r) => {
+    allRecs = r;
+  })();
+  const savedRec = allRecs.find((r) => r.id === recId)!;
+  assert.equal(savedRec.splitRule, 'income');
+
+  const generated = await repo.generateMonthTransactions(
+    hid,
+    '2027-04',
+    [savedRec],
+    50,
+    actor,
+    {
+      resolveSplitPct: (r) =>
+        resolveExpenseSplit({
+          categoryId: r.category,
+          recurring: r,
+          expenseSplitRules: (currentHousehold as Household | null)?.expenseSplitRules,
+          settings: (currentHousehold as Household | null)?.settings,
+          incomeConfig: (currentHousehold as Household | null)?.incomeConfig,
+          fallbackHouseholdSplitPctA: 50,
+        }).splitPctA,
+    }
+  );
+  assert.equal(generated, 1);
+
+  let aprTxs: Transaction[] = [];
+  repo.subscribeTransactionsByMonth(hid, actor.uid, '2027-04', (txs) => {
+    aprTxs = txs;
+  })();
+  const genTx = aprTxs.find((t) => t.recurringId === recId)!;
+  const expectedSalaryPct = computeSalarySplitInfo(
+    (currentHousehold as Household | null)?.settings,
+    (currentHousehold as Household | null)?.incomeConfig
+  ).pctA!;
+  assert.equal(genTx.splitPctA, expectedSalaryPct);
+
+  // Round-trip de backup nuevo (conserva expenseSplitRules y recurring[].splitRule)
+  const exported = await repo.exportBackup(hid, actor.uid);
+  assert.equal(exported.expenseSplitRules?.defaultRule, 'equal');
+  assert.equal(exported.expenseSplitRules?.byCategory?.alquiler, 'income');
+  assert.equal(exported.recurring.find((r) => r.id === recId)?.splitRule, 'income');
+
+  const validatedNew = validateAndMigrateBackup(exported);
+  assert.equal(validatedNew.expenseSplitRules?.defaultRule, 'equal');
+  assert.equal(validatedNew.recurring.find((r) => r.id === recId)?.splitRule, 'income');
+
+  // Compatibilidad con backups antiguos sin expenseSplitRules ni splitRule
+  const legacyRaw = JSON.parse(JSON.stringify(exported)) as Record<string, unknown>;
+  delete legacyRaw.expenseSplitRules;
+  legacyRaw.recurring = (legacyRaw.recurring as Array<Record<string, unknown>>).map((r) => {
+    const copy = { ...r };
+    delete copy.splitRule;
+    return copy;
+  });
+  const validatedLegacy = validateAndMigrateBackup(legacyRaw);
+  assert.equal(validatedLegacy.expenseSplitRules, undefined);
+  assert.equal(validatedLegacy.recurring.length, exported.recurring.length);
+
+  // Importar el backup nuevo en un repositorio limpio restaura expenseSplitRules y splitRule
+  const repo2 = new DemoHouseholdRepository();
+  await repo2.importBackup(hid, validatedNew, actor);
+  let restoredH: Household | null = null;
+  let restoredRecs: RecurringExpense[] = [];
+  repo2.subscribeHousehold(hid, (h) => {
+    restoredH = h;
+  })();
+  repo2.subscribeRecurring(hid, (r) => {
+    restoredRecs = r;
+  })();
+  assert.equal((restoredH as Household | null)?.expenseSplitRules?.byCategory?.alquiler, 'income');
+  assert.equal(restoredRecs.find((r) => r.id === recId)?.splitRule, 'income');
+
+  unsubH();
+  unsubA();
+});
+
+test('Bloque 1 · Modo Sencillo «Añadir gasto»: encabezado «Compartido» limpio al heredar regla de categoría sin alterar el cálculo guardado', () => {
+  const settings = {
+    splitMode: 'income' as const,
+    presetA: 50,
+    presetB: 50,
+    incomeA: 2200,
+    incomeB: 1800,
+    currency: 'EUR' as const,
+  };
+  const rules = {
+    defaultRule: 'equal' as const,
+    byCategory: { alquiler: 'income' as const },
+    updatedBy: 'uid_alex',
+    updatedAt: '2026-11-01T10:00:00.000Z',
+  };
+
+  // 1) Categoría que hereda 50/50 (Supermercado): cálculo sigue siendo 50, pero la tarjeta muestra solo «Compartido»
+  const superSplit = resolveExpenseSplit({
+    categoryId: 'supermercado',
+    expenseSplitRules: rules,
+    settings,
+    fallbackHouseholdSplitPctA: 55,
+  });
+  assert.equal(superSplit.splitPctA, 50);
+
+  const superDisplay = resolveSimpleSharedSplitPresentation({
+    overrideRule: 'category',
+    effectiveSplitPctA: superSplit.splitPctA,
+    shortNameA: 'Alex',
+    shortNameB: 'Marta',
+    missingSalaryData: superSplit.missingSalaryData,
+  });
+  assert.equal(superDisplay.heading, 'Compartido');
+  assert.equal(superDisplay.secondaryText, null);
+  assert.ok(!superDisplay.heading.includes('50'));
+  assert.ok(!superDisplay.heading.includes('medias'));
+
+  // 2) Categoría que hereda Según salarios (Alquiler): cálculo sigue siendo 55, pero la tarjeta muestra solo «Compartido»
+  const rentSplit = resolveExpenseSplit({
+    categoryId: 'alquiler',
+    expenseSplitRules: rules,
+    settings,
+    fallbackHouseholdSplitPctA: 50,
+  });
+  assert.equal(rentSplit.splitPctA, 55);
+
+  const rentDisplay = resolveSimpleSharedSplitPresentation({
+    overrideRule: 'category',
+    effectiveSplitPctA: rentSplit.splitPctA,
+    shortNameA: 'Alex',
+    shortNameB: 'Marta',
+    missingSalaryData: rentSplit.missingSalaryData,
+  });
+  assert.equal(rentDisplay.heading, 'Compartido');
+  assert.equal(rentDisplay.secondaryText, null);
+  assert.ok(!rentDisplay.heading.includes('55'));
+  assert.ok(!rentDisplay.heading.toLowerCase().includes('salario'));
+
+  // 3) Elección explícita «A medias» y «Según salarios» sí muestra el ajuste puntual
+  const explicitEqual = resolveSimpleSharedSplitPresentation({
+    overrideRule: 'equal',
+    effectiveSplitPctA: 50,
+    shortNameA: 'Alex',
+    shortNameB: 'Marta',
+    missingSalaryData: false,
+  });
+  assert.equal(explicitEqual.heading, 'Compartido · A medias');
+  assert.ok(explicitEqual.secondaryText?.includes('Alex 50% · Marta 50%'));
+
+  const explicitIncome = resolveSimpleSharedSplitPresentation({
+    overrideRule: 'income',
+    effectiveSplitPctA: 55,
+    shortNameA: 'Alex',
+    shortNameB: 'Marta',
+    missingSalaryData: false,
+  });
+  assert.equal(explicitIncome.heading, 'Compartido · Según salarios');
+  assert.ok(explicitIncome.secondaryText?.includes('Alex 55% · Marta 45%'));
+
+  // 4) Al volver a «Regla de categoría», regresa a «Compartido» sin línea secundaria
+  const backToCategory = resolveSimpleSharedSplitPresentation({
+    overrideRule: 'category',
+    effectiveSplitPctA: rentSplit.splitPctA,
+    shortNameA: 'Alex',
+    shortNameB: 'Marta',
+    missingSalaryData: false,
+  });
+  assert.equal(backToCategory.heading, 'Compartido');
+  assert.equal(backToCategory.secondaryText, null);
+});
+
+test('Bloque 2 · «Qué cambió este mes»: tramo comparable, acotación en mes corto, falta de historial, presupuesto 0 €, privacidad y recibos', async () => {
+  const registry = buildCategoryRegistry([], undefined);
+
+  // 1) Mes abierto: compara días 1..15 contra días 1..15 del mes anterior (excluyendo gastos posteriores al día 15)
+  const currOpenTxs: Transaction[] = [
+    makeTx({
+      id: 'c1',
+      monthKey: '2026-11',
+      date: '2026-11-08',
+      category: 'supermercado',
+      amount: 142,
+    }),
+    // Gasto privado grande que NO debe contaminar la comparativa ni el presupuesto
+    makeTx({
+      id: 'c_priv',
+      monthKey: '2026-11',
+      date: '2026-11-09',
+      category: 'ocio',
+      amount: 500,
+      isPrivate: true,
+      createdBy: 'uid_alex',
+    }),
+    // Liquidación que NO debe contarse como consumo
+    makeTx({
+      id: 'c_settle',
+      monthKey: '2026-11',
+      date: '2026-11-10',
+      category: 'liquidacion',
+      amount: 300,
+      isSettlement: true,
+      settlementTo: 'uid_marta',
+    }),
+    // Gasto compartido del día 20 (fuera del tramo 1..15)
+    makeTx({
+      id: 'c_after_cutoff',
+      monthKey: '2026-11',
+      date: '2026-11-20',
+      category: 'supermercado',
+      amount: 90,
+    }),
+  ];
+
+  const prevOpenTxs: Transaction[] = [
+    makeTx({
+      id: 'p1',
+      monthKey: '2026-10',
+      date: '2026-10-10',
+      category: 'supermercado',
+      amount: 100,
+    }),
+    // Día 25 del mes anterior: queda fuera del tramo comparable 1..15
+    makeTx({
+      id: 'p_after_cutoff',
+      monthKey: '2026-10',
+      date: '2026-10-25',
+      category: 'supermercado',
+      amount: 250,
+    }),
+    // Gasto privado del mes anterior: excluido
+    makeTx({
+      id: 'p_priv',
+      monthKey: '2026-10',
+      date: '2026-10-05',
+      category: 'ocio',
+      amount: 400,
+      isPrivate: true,
+      createdBy: 'uid_alex',
+    }),
+  ];
+
+  const openSummary = computeMonthlyPlanSummary({
+    monthKey: '2026-11',
+    transactions: currOpenTxs,
+    recurring: [],
+    budget: {
+      monthKey: '2026-11',
+      limits: { ocio: 50 },
+      updatedAt: '2026-11-01T10:00:00.000Z',
+    },
+    categoryRegistry: registry,
+  });
+
+  const openInsights = computeMonthlyInsights({
+    monthKey: '2026-11',
+    todayISO: '2026-11-15',
+    isMonthClosed: false,
+    currentMonthTransactions: currOpenTxs,
+    previousMonthTransactions: prevOpenTxs,
+    previousMonthClosed: false,
+    monthlyPlanSummary: openSummary,
+    categoryRegistry: registry,
+    uiMode: 'avanzado',
+  });
+
+  assert.equal(openInsights.comparison.mode, 'open_same_tramo');
+  assert.equal(openInsights.comparison.cutoffDay, 15);
+  assert.equal(openInsights.comparison.wasCappedToPrevMonthLength, false);
+  // 142 - 100 = +42 € en Supermercado (ni el gasto del día 20 ni el día 25 ni el privado de Ocio entran)
+  const deltaItem = openInsights.items.find((i) => i.kind === 'category_delta');
+  assert.ok(deltaItem);
+  assert.equal(deltaItem.categoryId, 'supermercado');
+  assert.equal(
+    deltaItem.text,
+    'Habéis registrado 42 € más en Supermercado que en el mismo tramo del mes anterior.'
+  );
+  assert.equal(deltaItem.action?.type, 'filter_category');
+  // El privado de 500 € en Ocio NO debe disparar superación de presupuesto de Ocio (50 €)
+  assert.equal(
+    openInsights.items.some((i) => i.kind === 'budget_overrun'),
+    false
+  );
+
+  // 2) Mes abierto con mes anterior más corto: 31 de marzo vs febrero (28 días en 2026) -> acota AMBOS a días 1..28
+  const marchTxs: Transaction[] = [
+    makeTx({ id: 'm1', monthKey: '2026-03', date: '2026-03-10', category: 'supermercado', amount: 180 }),
+    makeTx({ id: 'm_30', monthKey: '2026-03', date: '2026-03-30', category: 'supermercado', amount: 120 }),
+  ];
+  const febTxs: Transaction[] = [
+    makeTx({ id: 'f1', monthKey: '2026-02', date: '2026-02-28', category: 'supermercado', amount: 150 }),
+  ];
+  const marchSummary = computeMonthlyPlanSummary({
+    monthKey: '2026-03',
+    transactions: marchTxs,
+    recurring: [],
+    budget: null,
+    categoryRegistry: registry,
+  });
+  const marchInsights = computeMonthlyInsights({
+    monthKey: '2026-03',
+    todayISO: '2026-03-31',
+    isMonthClosed: false,
+    currentMonthTransactions: marchTxs,
+    previousMonthTransactions: febTxs,
+    previousMonthClosed: false,
+    monthlyPlanSummary: marchSummary,
+    categoryRegistry: registry,
+    uiMode: 'avanzado',
+  });
+  assert.equal(marchInsights.comparison.cutoffDay, 28);
+  assert.equal(marchInsights.comparison.wasCappedToPrevMonthLength, true);
+  // 180 (días 1..28 de marzo, excluye día 30) - 150 (febrero días 1..28) = +30 €
+  assert.equal(
+    marchInsights.items[0]?.text,
+    'Habéis registrado 30 € más en Supermercado que en los días 1–28 de febrero.'
+  );
+
+  // 3) Falta de historial en el mes anterior (ni movimientos ni cierre): omite la comparativa sin convertir "sin datos" en 0 €
+  const noHistoryInsights = computeMonthlyInsights({
+    monthKey: '2026-11',
+    todayISO: '2026-11-15',
+    isMonthClosed: false,
+    currentMonthTransactions: currOpenTxs,
+    previousMonthTransactions: [],
+    previousMonthClosed: false,
+    monthlyPlanSummary: openSummary,
+    categoryRegistry: registry,
+    uiMode: 'avanzado',
+  });
+  assert.equal(noHistoryInsights.comparison.mode, 'insufficient_history');
+  assert.equal(
+    noHistoryInsights.items.some((i) => i.kind === 'category_delta'),
+    false
+  );
+  assert.equal(noHistoryInsights.items.length, 0);
+
+  // 4) Presupuesto explícito de 0 € superado vs categoría sin presupuesto vs cargo previsto no mezclado con real
+  const zeroBudgetTxs: Transaction[] = [
+    makeTx({ id: 'zb1', monthKey: '2026-11', date: '2026-11-05', category: 'ocio', amount: 18 }),
+    // Luz: registrado 40 €, límite 80 €, pero tiene plantilla pendiente de 68 € -> comprometido 108 > 80, REAL 40 <= 80 -> NO debe marcarse como superado
+    makeTx({ id: 'zb2', monthKey: '2026-11', date: '2026-11-06', category: 'luz', amount: 40 }),
+    // Supermercado sin límite explícito -> NO debe marcarse como superado
+    makeTx({ id: 'zb3', monthKey: '2026-11', date: '2026-11-07', category: 'supermercado', amount: 300 }),
+  ];
+  const recurringForPending: RecurringExpense[] = [
+    {
+      id: 'rec_luz_1',
+      concept: 'Electricidad',
+      category: 'luz',
+      amount: 68,
+      frequency: 'mensual',
+      dayOfMonth: 22,
+      splitOverride: null,
+      paidByDefault: COMMON_ACCOUNT_ID,
+      active: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      id: 'rec_seguro_1',
+      concept: 'Seguro de hogar',
+      category: 'seguros',
+      amount: 168,
+      frequency: 'anual',
+      dayOfMonth: 28,
+      startMonth: '2026-11',
+      splitOverride: null,
+      paidByDefault: COMMON_ACCOUNT_ID,
+      active: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ];
+
+  const zeroBudgetSummary = computeMonthlyPlanSummary({
+    monthKey: '2026-11',
+    transactions: zeroBudgetTxs,
+    recurring: recurringForPending,
+    budget: {
+      monthKey: '2026-11',
+      limits: { ocio: 0, luz: 80 },
+      updatedAt: '2026-11-01T00:00:00.000Z',
+    },
+    categoryRegistry: registry,
+  });
+
+  const zeroBudgetInsights = computeMonthlyInsights({
+    monthKey: '2026-11',
+    todayISO: '2026-11-15',
+    isMonthClosed: false,
+    currentMonthTransactions: zeroBudgetTxs,
+    previousMonthTransactions: [],
+    previousMonthClosed: false,
+    monthlyPlanSummary: zeroBudgetSummary,
+    categoryRegistry: registry,
+    uiMode: 'avanzado',
+  });
+
+  const overruns = zeroBudgetInsights.items.filter((i) => i.kind === 'budget_overrun');
+  assert.equal(overruns.length, 1);
+  assert.equal(overruns[0].categoryId, 'ocio');
+  assert.equal(overruns[0].text, 'Ocio y salidas supera su presupuesto de 0 € en 18 €.');
+  assert.equal(overruns[0].action?.type, 'open_budget');
+
+  // 4b) Mes pasado completo: compara mes entero frente al mes anterior indicando el periodo con claridad
+  const pastCurrTxs: Transaction[] = [
+    makeTx({ id: 'pc1', monthKey: '2026-10', date: '2026-10-10', category: 'supermercado', amount: 310 }),
+  ];
+  const pastPrevTxs: Transaction[] = [
+    makeTx({ id: 'pp1', monthKey: '2026-09', date: '2026-09-11', category: 'supermercado', amount: 265 }),
+  ];
+  const pastSummary = computeMonthlyPlanSummary({
+    monthKey: '2026-10',
+    transactions: pastCurrTxs,
+    recurring: [],
+    budget: null,
+    categoryRegistry: registry,
+  });
+  const pastInsights = computeMonthlyInsights({
+    monthKey: '2026-10',
+    todayISO: '2026-11-15',
+    isMonthClosed: true,
+    currentMonthTransactions: pastCurrTxs,
+    previousMonthTransactions: pastPrevTxs,
+    previousMonthClosed: true,
+    monthlyPlanSummary: pastSummary,
+    categoryRegistry: registry,
+    uiMode: 'avanzado',
+  });
+  assert.equal(pastInsights.comparison.mode, 'past_full_month');
+  assert.equal(pastInsights.comparison.cutoffDay, null);
+  assert.equal(
+    pastInsights.items[0]?.text,
+    'Registrasteis 45 € más en Supermercado que en septiembre.'
+  );
+
+  // El mayor cargo previsto es Seguro de hogar (168 €)
+  const pendingItemBefore = zeroBudgetInsights.items.find((i) => i.kind === 'pending_recurring');
+  assert.ok(pendingItemBefore);
+  assert.equal(pendingItemBefore.recurringId, 'rec_seguro_1');
+  assert.equal(
+    pendingItemBefore.text,
+    'Seguro de hogar es el mayor cargo previsto que queda este mes: 168 €.'
+  );
+  assert.equal(pendingItemBefore.action?.type, 'view_recurring');
+
+  // 5) Cuando el recibo previsto se registra (linked recurringId), deja de aparecer como pendiente
+  const txsWithSeguroRegistered: Transaction[] = [
+    ...zeroBudgetTxs,
+    makeTx({
+      id: 'tx_seguro_reg',
+      monthKey: '2026-11',
+      date: '2026-11-15',
+      concept: 'Seguro de hogar',
+      category: 'seguros',
+      amount: 168,
+      recurringId: 'rec_seguro_1',
+    }),
+  ];
+  const summaryAfterRegister = computeMonthlyPlanSummary({
+    monthKey: '2026-11',
+    transactions: txsWithSeguroRegistered,
+    recurring: recurringForPending,
+    budget: {
+      monthKey: '2026-11',
+      limits: { ocio: 0, luz: 80 },
+      updatedAt: '2026-11-01T00:00:00.000Z',
+    },
+    categoryRegistry: registry,
+  });
+  const insightsAfterRegister = computeMonthlyInsights({
+    monthKey: '2026-11',
+    todayISO: '2026-11-15',
+    isMonthClosed: false,
+    currentMonthTransactions: txsWithSeguroRegistered,
+    previousMonthTransactions: [],
+    previousMonthClosed: false,
+    monthlyPlanSummary: summaryAfterRegister,
+    categoryRegistry: registry,
+    uiMode: 'avanzado',
+  });
+  const pendingAfterRegister = insightsAfterRegister.items.find((i) => i.kind === 'pending_recurring');
+  assert.ok(pendingAfterRegister);
+  assert.equal(pendingAfterRegister.recurringId, 'rec_luz_1');
+  assert.ok(!pendingAfterRegister.text.includes('Seguro de hogar'));
+
+  // También deja de aparecer si se marca como no producido este mes (skippedMonths)
+  const recurringBothSkipped: RecurringExpense[] = recurringForPending.map((r) => ({
+    ...r,
+    skippedMonths: ['2026-11'],
+  }));
+  const summarySkipped = computeMonthlyPlanSummary({
+    monthKey: '2026-11',
+    transactions: zeroBudgetTxs,
+    recurring: recurringBothSkipped,
+    budget: {
+      monthKey: '2026-11',
+      limits: { ocio: 0, luz: 80 },
+      updatedAt: '2026-11-01T00:00:00.000Z',
+    },
+    categoryRegistry: registry,
+  });
+  const insightsSkipped = computeMonthlyInsights({
+    monthKey: '2026-11',
+    todayISO: '2026-11-15',
+    isMonthClosed: false,
+    currentMonthTransactions: zeroBudgetTxs,
+    previousMonthTransactions: [],
+    previousMonthClosed: false,
+    monthlyPlanSummary: summarySkipped,
+    categoryRegistry: registry,
+    uiMode: 'avanzado',
+  });
+  assert.equal(
+    insightsSkipped.items.some((i) => i.kind === 'pending_recurring'),
+    false
+  );
+
+  // 6) Sencillo limita a máximo 2 observaciones y sin enlaces de acción; Avanzado hasta 3 con enlaces
+  const richPrev: Transaction[] = [
+    makeTx({ id: 'rp1', monthKey: '2026-10', date: '2026-10-05', category: 'supermercado', amount: 200 }),
+  ];
+  const sencilloInsights = computeMonthlyInsights({
+    monthKey: '2026-11',
+    todayISO: '2026-11-15',
+    isMonthClosed: false,
+    currentMonthTransactions: zeroBudgetTxs,
+    previousMonthTransactions: richPrev,
+    previousMonthClosed: false,
+    monthlyPlanSummary: zeroBudgetSummary,
+    categoryRegistry: registry,
+    uiMode: 'sencillo',
+  });
+  assert.equal(sencilloInsights.items.length, 2);
+  assert.ok(sencilloInsights.items.every((i) => i.action === undefined));
+
+  const avanzadoInsights = computeMonthlyInsights({
+    monthKey: '2026-11',
+    todayISO: '2026-11-15',
+    isMonthClosed: false,
+    currentMonthTransactions: zeroBudgetTxs,
+    previousMonthTransactions: richPrev,
+    previousMonthClosed: false,
+    monthlyPlanSummary: zeroBudgetSummary,
+    categoryRegistry: registry,
+    uiMode: 'avanzado',
+  });
+  assert.equal(avanzadoInsights.items.length, 3);
+  assert.ok(avanzadoInsights.items.every((i) => i.action !== undefined));
+
+  // 7) DemoHouseholdRepository.fetchSharedTransactions excluye privados y formato EUR compacto
+  assert.equal(formatEURCompact(42), '42 €');
+  assert.equal(formatEURCompact(103.2), '103,20 €');
+  const demoRepo = new DemoHouseholdRepository();
+  const demoActor = { uid: 'demo_alex', displayName: 'Alex', photoURL: '' };
+  await demoRepo.upsertTransaction(
+    'demo_hogar_santsadurni',
+    {
+      monthKey: getCurrentMonthKeyLocal(),
+      concept: 'Regalo privado',
+      category: 'ocio',
+      amount: 99,
+      date: formatLocalDateISO(new Date()),
+      paidBy: 'demo_alex',
+      recurringId: null,
+      splitPctA: 100,
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: true,
+      createdBy: 'demo_alex',
+      notes: '',
+    },
+    demoActor
+  );
+  const sharedOnly = await demoRepo.fetchSharedTransactions('demo_hogar_santsadurni');
+  assert.ok(sharedOnly.length > 0);
+  assert.ok(sharedOnly.every((t) => !t.isPrivate));
+});
+
+test('monthSimulator: criterio de aceptación exacto (60/40 alquiler + 50/50 otros + 60/40 ahorro), presupuesto variable sin doble conteo, 0 vs vacío e inmutabilidad', async () => {
+  const registry = buildCategoryRegistry([], {});
+  const monthKey = '2026-11';
+  const settings: HouseholdSettings = {
+    splitMode: 'income',
+    presetA: 60,
+    presetB: 40,
+    incomeA: 3000,
+    incomeB: 2000,
+    currency: 'EUR',
+  };
+  const expenseSplitRules = {
+    defaultRule: 'equal' as const,
+    byCategory: {
+      alquiler: 'income' as const,
+    },
+    updatedBy: 'uA',
+    updatedAt: '2026-11-01T00:00:00.000Z',
+  };
+
+  // 1) Caso de aceptación exacto del enunciado:
+  //    Alquiler previsto 900 € según salarios (60/40)
+  //    Otros gastos de Cuenta común 300 € a medias (50/50)
+  //    Plan de ahorro 300 € al 60/40
+  const acceptRecurring: RecurringExpense[] = [
+    {
+      id: 'rec_rent',
+      concept: 'Alquiler',
+      category: 'alquiler',
+      amount: 900,
+      frequency: 'mensual',
+      dayOfMonth: 25,
+      splitOverride: null,
+      paidByDefault: COMMON_ACCOUNT_ID,
+      active: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      id: 'rec_other',
+      concept: 'Luz y comunidad',
+      category: 'luz',
+      amount: 300,
+      frequency: 'mensual',
+      dayOfMonth: 26,
+      splitOverride: null,
+      paidByDefault: COMMON_ACCOUNT_ID,
+      active: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ];
+
+  const savedPlan: MonthlySavingsPlan = {
+    monthKey,
+    targetAmount: 300,
+    allocations: [],
+    updatedBy: 'uA',
+    updatedAt: '2026-11-01T00:00:00.000Z',
+  };
+
+  const beforeRecurringJson = JSON.stringify(acceptRecurring);
+  const beforePlanJson = JSON.stringify(savedPlan);
+
+  const acceptSim = computeMonthSimulation({
+    monthKey,
+    transactions: [],
+    recurring: acceptRecurring,
+    budget: null,
+    effectiveSplitPctA: 60,
+    plannedCommonCategoryIds: [],
+    categoryRegistry: registry,
+    expenseSplitRules,
+    settings,
+    savedSavingsPlan: savedPlan,
+    todayISO: '2026-11-10',
+    overrides: {
+      recurringAmountsById: { rec_rent: 980 },
+      savingsTargetOverride: 400,
+    },
+  });
+
+  // Situación actual: Gastos 690 / 510 (total 1200); Ahorro 180 / 120 (total 300)
+  assert.equal(acceptSim.current.expenses.total, 1200);
+  assert.equal(acceptSim.current.expenses.shareA, 690);
+  assert.equal(acceptSim.current.expenses.shareB, 510);
+  assert.equal(acceptSim.current.savings.totalPlanned, 300);
+  assert.equal(acceptSim.current.savings.shareA, 180);
+  assert.equal(acceptSim.current.savings.shareB, 120);
+
+  // Simulación (Alquiler 980 €, Ahorro 400 €):
+  // Gastos: 738 / 542 (+48 / +32, total +80)
+  // Ahorro: 240 / 160 (+60 / +40, total +100)
+  assert.equal(acceptSim.simulated.expenses.total, 1280);
+  assert.equal(acceptSim.simulated.expenses.shareA, 738);
+  assert.equal(acceptSim.simulated.expenses.shareB, 542);
+  assert.equal(acceptSim.deltas.expenses.total, 80);
+  assert.equal(acceptSim.deltas.expenses.shareA, 48);
+  assert.equal(acceptSim.deltas.expenses.shareB, 32);
+
+  assert.equal(acceptSim.simulated.savings.totalPlanned, 400);
+  assert.equal(acceptSim.simulated.savings.shareA, 240);
+  assert.equal(acceptSim.simulated.savings.shareB, 160);
+  assert.equal(acceptSim.deltas.savings.total, 100);
+  assert.equal(acceptSim.deltas.savings.shareA, 60);
+  assert.equal(acceptSim.deltas.savings.shareB, 40);
+
+  // Reconciliación al céntimo exacto y cero mutación
+  assert.equal(
+    roundCents(acceptSim.simulated.expenses.shareA + acceptSim.simulated.expenses.shareB),
+    acceptSim.simulated.expenses.total
+  );
+  assert.equal(
+    roundCents(acceptSim.simulated.savings.shareA + acceptSim.simulated.savings.shareB),
+    acceptSim.simulated.savings.totalPlanned
+  );
+  assert.equal(JSON.stringify(acceptRecurring), beforeRecurringJson);
+  assert.equal(JSON.stringify(savedPlan), beforePlanJson);
+
+  // 2) Cambiar un recibo 50/50 afecta por igual a ambas personas (y reconcilia céntimos impares)
+  const simEqual = computeMonthSimulation({
+    monthKey,
+    transactions: [],
+    recurring: acceptRecurring,
+    budget: null,
+    effectiveSplitPctA: 60,
+    plannedCommonCategoryIds: [],
+    categoryRegistry: registry,
+    expenseSplitRules,
+    settings,
+    savedSavingsPlan: savedPlan,
+    todayISO: '2026-11-10',
+    overrides: {
+      recurringAmountsById: { rec_other: 320 },
+    },
+  });
+  assert.equal(simEqual.deltas.expenses.total, 20);
+  assert.equal(simEqual.deltas.expenses.shareA, 10);
+  assert.equal(simEqual.deltas.expenses.shareB, 10);
+
+  const simOddCent = computeMonthSimulation({
+    monthKey,
+    transactions: [],
+    recurring: acceptRecurring,
+    budget: null,
+    effectiveSplitPctA: 60,
+    plannedCommonCategoryIds: [],
+    categoryRegistry: registry,
+    expenseSplitRules,
+    settings,
+    savedSavingsPlan: savedPlan,
+    todayISO: '2026-11-10',
+    overrides: {
+      recurringAmountsById: { rec_other: 300.01 },
+      savingsTargetOverride: 333.33,
+    },
+  });
+  assert.equal(
+    roundCents(simOddCent.simulated.expenses.shareA + simOddCent.simulated.expenses.shareB),
+    simOddCent.simulated.expenses.total
+  );
+  assert.equal(
+    roundCents(simOddCent.simulated.savings.shareA + simOddCent.simulated.savings.shareB),
+    simOddCent.simulated.savings.totalPlanned
+  );
+
+  // 3) Presupuesto variable: sin doble conteo + distinción estricta entre 0 € y vacío
+  assert.deepEqual(parseOptionalNonNegativeAmount(''), { kind: 'empty' });
+  assert.deepEqual(parseOptionalNonNegativeAmount('   '), { kind: 'empty' });
+  assert.deepEqual(parseOptionalNonNegativeAmount('0'), { kind: 'valid', value: 0 });
+  assert.deepEqual(parseOptionalNonNegativeAmount('0,00'), { kind: 'valid', value: 0 });
+  assert.deepEqual(parseOptionalNonNegativeAmount('425,50'), { kind: 'valid', value: 425.5 });
+  assert.deepEqual(parseOptionalNonNegativeAmount('-10'), { kind: 'invalid' });
+  assert.deepEqual(parseOptionalNonNegativeAmount('abc'), { kind: 'invalid' });
+
+  const varBudget: MonthlyBudget = {
+    monthKey,
+    limits: { supermercado: 350 },
+    updatedAt: '2026-11-01T00:00:00.000Z',
+  };
+  const varTxs: Transaction[] = [
+    // Gasto registrado en Cuenta común con reparto guardado 70/30 -> debe quedar intacto
+    {
+      id: 'tx_rent_done',
+      monthKey,
+      concept: 'Alquiler ya pagado',
+      category: 'alquiler',
+      amount: 850,
+      date: '2026-11-01',
+      paidBy: COMMON_ACCOUNT_ID,
+      recurringId: 'rec_rent_already_done',
+      splitPctA: 70,
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: false,
+      createdBy: 'uA',
+      notes: '',
+      createdAt: '2026-11-01T00:00:00.000Z',
+      updatedAt: '2026-11-01T00:00:00.000Z',
+    },
+    // Supermercado registrado en Cuenta común (120 €) y por uA (30 €) -> 150 € consumidos
+    {
+      id: 'tx_super_common',
+      monthKey,
+      concept: 'Compra Mercadona',
+      category: 'supermercado',
+      amount: 120,
+      date: '2026-11-05',
+      paidBy: COMMON_ACCOUNT_ID,
+      recurringId: null,
+      splitPctA: 50,
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: false,
+      createdBy: 'uA',
+      notes: '',
+      createdAt: '2026-11-05T00:00:00.000Z',
+      updatedAt: '2026-11-05T00:00:00.000Z',
+    },
+    {
+      id: 'tx_super_a',
+      monthKey,
+      concept: 'Frutería',
+      category: 'supermercado',
+      amount: 30,
+      date: '2026-11-06',
+      paidBy: 'uA',
+      recurringId: null,
+      splitPctA: 50,
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: false,
+      createdBy: 'uA',
+      notes: '',
+      createdAt: '2026-11-06T00:00:00.000Z',
+      updatedAt: '2026-11-06T00:00:00.000Z',
+    },
+  ];
+  const varRecs: RecurringExpense[] = [
+    // Ya registrado -> NO debe aparecer como pendiente ni aceptar override
+    {
+      id: 'rec_rent_already_done',
+      concept: 'Alquiler',
+      category: 'alquiler',
+      amount: 850,
+      frequency: 'mensual',
+      dayOfMonth: 1,
+      splitOverride: null,
+      paidByDefault: COMMON_ACCOUNT_ID,
+      active: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+    // Omitido este mes -> NO debe aparecer como pendiente ni aceptar override
+    {
+      id: 'rec_skipped',
+      concept: 'Gimnasio omitido',
+      category: 'salud',
+      amount: 60,
+      frequency: 'mensual',
+      dayOfMonth: 20,
+      skippedMonths: [monthKey],
+      splitOverride: null,
+      paidByDefault: COMMON_ACCOUNT_ID,
+      active: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+    // Pendiente en supermercado de 50 € -> junto con 150 € registrados, consume 200 € del límite
+    {
+      id: 'rec_super_box',
+      concept: 'Cesta semanal',
+      category: 'supermercado',
+      amount: 50,
+      frequency: 'mensual',
+      dayOfMonth: 24,
+      splitOverride: null,
+      paidByDefault: COMMON_ACCOUNT_ID,
+      active: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ];
+
+  // Subir presupuesto de Supermercado de 350 € a 450 € -> margen pasa de 150 € a 250 € (+100 €, NO +450 €)
+  // Además intentamos sobrescribir la plantilla ya registrada y la omitida: ambas deben ignorarse
+  const varSimRaise = computeMonthSimulation({
+    monthKey,
+    transactions: varTxs,
+    recurring: varRecs,
+    budget: varBudget,
+    effectiveSplitPctA: 60,
+    plannedCommonCategoryIds: ['supermercado'],
+    categoryRegistry: registry,
+    expenseSplitRules,
+    settings,
+    savedSavingsPlan: null,
+    habitualSavingsPlan: null,
+    todayISO: '2026-11-10',
+    overrides: {
+      recurringAmountsById: {
+        rec_rent_already_done: 1500,
+        rec_skipped: 200,
+      },
+      variableBudgetLimitsByCategory: { supermercado: 450 },
+    },
+  });
+
+  // Solo rec_super_box es editable como pendiente
+  assert.deepEqual(
+    varSimRaise.editablePendingRecurring.map((r) => r.recurringId),
+    ['rec_super_box']
+  );
+  // Gastos registrados intactos: 850 + 120 = 970 € (con el 70/30 de alquiler preservado)
+  assert.equal(varSimRaise.current.expenses.registeredCommonTotal, 970);
+  assert.equal(varSimRaise.simulated.expenses.registeredCommonTotal, 970);
+  // Margen actual: 350 - (120 + 30 + 50) = 150 € -> Simulado: 450 - 200 = 250 € (+100 € al 50/50 = +50 / +50)
+  assert.equal(varSimRaise.current.expenses.plannedVariableMarginTotal, 150);
+  assert.equal(varSimRaise.simulated.expenses.plannedVariableMarginTotal, 250);
+  assert.equal(varSimRaise.deltas.expenses.total, 100);
+  assert.equal(varSimRaise.deltas.expenses.shareA, 50);
+  assert.equal(varSimRaise.deltas.expenses.shareB, 50);
+
+  // Límite explícito de 0 € en Supermercado -> margen 0 € (-150 €), sin tocar los 120 € ya registrados ni los 50 € pendientes
+  const varSimZero = computeMonthSimulation({
+    monthKey,
+    transactions: varTxs,
+    recurring: varRecs,
+    budget: varBudget,
+    effectiveSplitPctA: 60,
+    plannedCommonCategoryIds: ['supermercado'],
+    categoryRegistry: registry,
+    expenseSplitRules,
+    settings,
+    savedSavingsPlan: null,
+    habitualSavingsPlan: null,
+    todayISO: '2026-11-10',
+    overrides: {
+      variableBudgetLimitsByCategory: { supermercado: 0 },
+    },
+  });
+  assert.equal(varSimZero.simulated.expenses.plannedVariableMarginTotal, 0);
+  assert.equal(varSimZero.deltas.expenses.total, -150);
+  assert.equal(varSimZero.deltas.expenses.shareA, -75);
+  assert.equal(varSimZero.deltas.expenses.shareB, -75);
+
+  // 4) Sin plan de ahorro actual -> muestra hasCurrentSavingsPlan=false y permite simular un importe sin crear plan
+  const noPlanSim = computeMonthSimulation({
+    monthKey,
+    transactions: varTxs,
+    recurring: varRecs,
+    budget: varBudget,
+    effectiveSplitPctA: 60,
+    plannedCommonCategoryIds: ['supermercado'],
+    categoryRegistry: registry,
+    expenseSplitRules,
+    settings,
+    savedSavingsPlan: null,
+    habitualSavingsPlan: null,
+    todayISO: '2026-11-10',
+    overrides: {
+      savingsTargetOverride: 250,
+    },
+  });
+  assert.equal(noPlanSim.hasCurrentSavingsPlan, false);
+  assert.equal(noPlanSim.effectiveSavingsSource, 'none');
+  assert.equal(noPlanSim.current.savings.totalPlanned, 0);
+  assert.equal(noPlanSim.simulated.savings.totalPlanned, 250);
+  assert.equal(noPlanSim.simulated.savings.shareA, 150);
+  assert.equal(noPlanSim.simulated.savings.shareB, 100);
+  assert.equal(noPlanSim.deltas.savings.total, 250);
+  assert.equal(noPlanSim.deltas.savings.shareA, 150);
+  assert.equal(noPlanSim.deltas.savings.shareB, 100);
+
+  // Plan habitual como base cuando no hay plan guardado del mes
+  const habitualSim = computeMonthSimulation({
+    monthKey,
+    transactions: [],
+    recurring: [],
+    budget: null,
+    effectiveSplitPctA: 60,
+    plannedCommonCategoryIds: [],
+    categoryRegistry: registry,
+    expenseSplitRules,
+    settings,
+    savedSavingsPlan: null,
+    habitualSavingsPlan: {
+      monthlyAmount: 300,
+      priorityGoalIds: [],
+      updatedBy: 'uA',
+      updatedAt: '2026-10-01T00:00:00.000Z',
+    },
+    todayISO: '2026-11-10',
+    overrides: {
+      savingsTargetOverride: 200,
+    },
+  });
+  assert.equal(habitualSim.hasCurrentSavingsPlan, true);
+  assert.equal(habitualSim.effectiveSavingsSource, 'habitual');
+  assert.equal(habitualSim.current.savings.totalPlanned, 300);
+  assert.equal(habitualSim.simulated.savings.totalPlanned, 200);
+  assert.equal(habitualSim.deltas.savings.total, -100);
+  assert.equal(habitualSim.deltas.savings.shareA, -60);
+  assert.equal(habitualSim.deltas.savings.shareB, -40);
+
+  // 5) DemoHouseholdRepository.fetchSavingsPlan es estrictamente de solo lectura
+  const demoRepo = new DemoHouseholdRepository();
+  const actBefore: number[] = [];
+  const unsub = demoRepo.subscribeActivity('demo_hogar_santsadurni', 50, (a) => {
+    actBefore.push(a.length);
+  });
+  const countBefore = actBefore[actBefore.length - 1] ?? 0;
+  const fetched = await demoRepo.fetchSavingsPlan('demo_hogar_santsadurni', getCurrentMonthKeyLocal());
+  assert.equal(fetched, null);
+  const countAfter = actBefore[actBefore.length - 1] ?? 0;
+  assert.equal(countAfter, countBefore);
+  unsub();
+});
+
+test('askNido: consultas equivalentes en español, paridad con Mensual/Ahorros, periodo sin datos, categoría y meta ambiguas, exclusión de privados y prompt Gemini sin PII', async () => {
+  const customSuperBio: CustomCategory = {
+    id: 'cat_super_bio',
+    name: 'Supermercado bio',
+    icon: 'shopping-cart',
+    color: '#16A34A',
+    order: 0,
+    archived: false,
+    csvKeywords: '',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const registry = buildCategoryRegistry([customSuperBio], {});
+  const monthKey = '2026-11';
+  const prevMonthKey = '2026-10';
+  const todayISO = '2026-11-15';
+
+  const settings: HouseholdSettings = {
+    splitMode: 'income',
+    presetA: 60,
+    presetB: 40,
+    incomeA: 3456,
+    incomeB: 2304,
+    currency: 'EUR',
+  };
+  const expenseSplitRules = {
+    defaultRule: 'equal' as const,
+    byCategory: { alquiler: 'income' as const },
+    updatedBy: 'uA',
+    updatedAt: '2026-11-01T00:00:00.000Z',
+  };
+
+  const recurring: RecurringExpense[] = [
+    {
+      id: 'rec_rent',
+      concept: 'Alquiler',
+      category: 'alquiler',
+      amount: 900,
+      frequency: 'mensual',
+      dayOfMonth: 25,
+      splitOverride: null,
+      paidByDefault: COMMON_ACCOUNT_ID,
+      active: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      id: 'rec_luz',
+      concept: 'Luz',
+      category: 'luz',
+      amount: 300,
+      frequency: 'mensual',
+      dayOfMonth: 26,
+      splitOverride: null,
+      paidByDefault: COMMON_ACCOUNT_ID,
+      active: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ];
+
+  const txsNov: Transaction[] = [
+    {
+      id: 'tx_nov_super',
+      monthKey,
+      concept: 'Compra semanal Mercadona',
+      category: 'supermercado',
+      amount: 210,
+      date: '2026-11-08',
+      paidBy: 'uA',
+      recurringId: null,
+      splitPctA: 50,
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: false,
+      createdBy: 'uA',
+      notes: 'Nota confidencial de compra',
+      createdAt: '2026-11-08T00:00:00.000Z',
+      updatedAt: '2026-11-08T00:00:00.000Z',
+    },
+    // Gasto PRIVADO muy grande en Ocio -> NUNCA debe entrar en subidas, totales ni prompt Gemini
+    {
+      id: 'tx_nov_priv',
+      monthKey,
+      concept: 'Regalo sorpresa privado',
+      category: 'ocio',
+      amount: 999,
+      date: '2026-11-09',
+      paidBy: 'uA',
+      recurringId: null,
+      splitPctA: 100,
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: true,
+      createdBy: 'uA',
+      notes: 'Secreto privado',
+      createdAt: '2026-11-09T00:00:00.000Z',
+      updatedAt: '2026-11-09T00:00:00.000Z',
+    },
+  ];
+  const txsOct: Transaction[] = [
+    {
+      id: 'tx_oct_super',
+      monthKey: prevMonthKey,
+      concept: 'Compra octubre',
+      category: 'supermercado',
+      amount: 140,
+      date: '2026-10-10',
+      paidBy: 'uA',
+      recurringId: null,
+      splitPctA: 50,
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: false,
+      createdBy: 'uA',
+      notes: '',
+      createdAt: '2026-10-10T00:00:00.000Z',
+      updatedAt: '2026-10-10T00:00:00.000Z',
+    },
+  ];
+
+  const goals: SavingsGoal[] = [
+    {
+      id: 'g_colchon',
+      name: 'Colchón emergencia',
+      type: 'emergencia',
+      targetAmount: 6000,
+      targetDate: '',
+      color: '#0E5A64',
+      icon: 'shield',
+      archived: false,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      id: 'g_viaje_jp',
+      name: 'Viaje Japón',
+      type: 'custom',
+      targetAmount: 3000,
+      targetDate: '',
+      color: '#2563EB',
+      icon: 'plane',
+      archived: false,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      id: 'g_viaje_verano',
+      name: 'Viaje verano',
+      type: 'custom',
+      targetAmount: 1500,
+      targetDate: '',
+      color: '#0284C7',
+      icon: 'sun',
+      archived: false,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ];
+
+  const goalMovements: GoalMovement[] = [
+    {
+      id: 'gm1',
+      goalId: 'g_colchon',
+      amount: 2000,
+      date: '2026-09-10',
+      by: 'uA',
+      note: 'Base',
+      createdAt: '2026-09-10T00:00:00.000Z',
+    },
+    {
+      id: 'gm2',
+      goalId: 'g_colchon',
+      amount: 120,
+      date: '2026-11-05',
+      by: 'uA',
+      note: 'Aportación noviembre',
+      createdAt: '2026-11-05T00:00:00.000Z',
+    },
+  ];
+
+  const savedPlanNov: MonthlySavingsPlan = {
+    monthKey,
+    targetAmount: 300,
+    allocations: [
+      { goalId: 'g_colchon', plannedAmount: 200, priority: 0, goalNameSnapshot: 'Colchón emergencia' },
+      { goalId: 'g_viaje_jp', plannedAmount: 100, priority: 1, goalNameSnapshot: 'Viaje Japón' },
+    ],
+    updatedBy: 'uA',
+    updatedAt: '2026-11-01T00:00:00.000Z',
+  };
+
+  const sharedMap = new Map<string, readonly Transaction[]>([
+    [monthKey, txsNov],
+    [prevMonthKey, txsOct],
+  ]);
+
+  const baseCtx = {
+    selectedMonthKey: monthKey,
+    todayISO,
+    viewerIsMemberA: true,
+    memberAUid: 'uA',
+    memberBUid: 'uB',
+    shortNameA: 'Alex',
+    shortNameB: 'Marta',
+    hasPartner: true,
+    effectiveSplitPctA: 60,
+    sharedTransactionsByMonth: sharedMap,
+    hasSharedHistoryLoaded: true,
+    closedMonthKeys: new Set<string>(),
+    recurring,
+    budgetForMonth: (mk: string) =>
+      mk === monthKey
+        ? { monthKey, limits: { supermercado: 350 }, updatedAt: '2026-11-01T00:00:00.000Z' }
+        : null,
+    plannedCommonCategoryIds: [],
+    manualBalance: null,
+    categoryRegistry: registry,
+    expenseSplitRules,
+    settings,
+    incomeConfig: null,
+    goals,
+    goalMovements,
+    savingsPlanForMonth: (mk: string) => (mk === monthKey ? savedPlanNov : null),
+    habitualSavingsPlan: null,
+  };
+
+  // 1) Preguntas equivalentes en español para las 3 consultas principales
+  assert.equal(
+    parseAskNidoRuleIntent('¿Cuánto me toca poner para gastos y ahorro este mes?', registry, goals),
+    'monthly_contributions'
+  );
+  assert.equal(
+    parseAskNidoRuleIntent('¿Qué categoría ha subido más frente al mes pasado?', registry, goals),
+    'top_category_increase'
+  );
+  assert.equal(
+    parseAskNidoRuleIntent('¿Cómo llevamos el fondo de emergencia y cuánto falta este mes?', registry, goals),
+    'savings_goal_status'
+  );
+
+  // 2) Consulta 1: Aportación prevista coincide exactamente con Mensual/Ahorros (690 € gastos / 180 € ahorro para Persona A)
+  const r1 = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Cuánto tengo previsto aportar para gastos y para ahorro este mes?',
+  });
+  assert.equal(r1.kind, 'answer');
+  assert.equal(r1.intent, 'monthly_contributions');
+  assert.ok(r1.headline.includes('690,00'), `Esperado 690,00 € en headline: ${r1.headline}`);
+  assert.ok(r1.headline.includes('180,00'), `Esperado 180,00 € en headline: ${r1.headline}`);
+  // Distingue aportado (120 €) y pendiente (60 €) de Persona A
+  assert.ok(r1.lines.some((l) => l.includes('aportado 120,00') && l.includes('pendiente 60,00')));
+
+  // 3) Consulta 2: Mayor subida excluye gasto privado de 999 € en Ocio y señala Supermercado (+70 €)
+  const r2 = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Qué categoría explica la mayor subida respecto al mes anterior?',
+  });
+  assert.equal(r2.kind, 'answer');
+  assert.equal(r2.intent, 'top_category_increase');
+  assert.ok(r2.headline.includes('Supermercado'), `Debe señalar Supermercado, obtenido: ${r2.headline}`);
+  assert.ok(r2.headline.includes('70'), `Debe señalar +70 €, obtenido: ${r2.headline}`);
+  assert.ok(!r2.headline.includes('Ocio') && !r2.headline.includes('999'));
+  const r2Paraphrase = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿En qué categoría hemos gastado más comparado con el mes pasado?',
+  });
+  assert.equal(r2Paraphrase.periodMonthKey, monthKey);
+  assert.ok(r2Paraphrase.headline.includes('Supermercado'));
+
+  // 4) Consulta 3: Colchón (acumulado 2120 €, previsto 200 €, aportado 120 €, queda 80 €)
+  const r3 = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Cómo va el colchón y qué queda por aportar este mes?',
+  });
+  assert.equal(r3.kind, 'answer');
+  assert.equal(r3.intent, 'savings_goal_status');
+  assert.ok(r3.headline.includes('2120') || r3.headline.includes('2.120,00'));
+  assert.ok(r3.headline.includes('80,00'));
+
+  // 5) Meta ambigua ("¿Cómo va el viaje?") -> pide aclaración breve con ambas opciones
+  const rAmbigGoal = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Cómo va el viaje este mes?',
+  });
+  assert.equal(rAmbigGoal.kind, 'clarification');
+  assert.equal(rAmbigGoal.clarificationOptions?.length, 2);
+
+  // 6) Categoría ambigua ("¿Cuánto llevamos en supermercado?" con "Supermercado" y "Supermercado bio") -> pide aclaración y se resuelve con override
+  const rAmbigCat = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Cuánto llevamos gastado en supermercado este mes?',
+  });
+  assert.equal(rAmbigCat.kind, 'clarification');
+  assert.ok((rAmbigCat.clarificationOptions?.length ?? 0) >= 2);
+  const rResolvedCat = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Cuánto llevamos gastado en supermercado este mes?',
+    explicitOverride: { intent: 'category_spend_and_budget', categoryId: 'supermercado' },
+  });
+  assert.equal(rResolvedCat.kind, 'answer');
+  assert.ok(rResolvedCat.headline.includes('210,00'));
+
+  // 7) Periodo sin datos (mes futuro 2027-03) -> no inventa cifras ni convierte "sin datos" en 0 €
+  const rFuture = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Qué categoría explica la mayor subida en 2027-03?',
+  });
+  assert.equal(rFuture.kind, 'no_data');
+
+  // 8) Pregunta fuera de dominio -> no adivina
+  const rUnknown = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Qué tiempo hace mañana en Barcelona?',
+  });
+  assert.equal(rUnknown.kind, 'unsupported');
+  assert.equal(rUnknown.intent, 'unknown');
+
+  // 9) «Preparar consulta para Gemini»: excluye nombres, salarios, notas, conceptos y gastos privados
+  const geminiText = buildGeminiExportPrompt({
+    question: '¿Dónde podríamos ajustar el presupuesto?',
+    monthKey,
+    todayISO,
+    sharedTransactions: txsNov,
+    recurring,
+    budget: { monthKey, limits: { supermercado: 350 }, updatedAt: '2026-11-01T00:00:00.000Z' },
+    effectiveSplitPctA: 60,
+    plannedCommonCategoryIds: [],
+    manualBalance: null,
+    categoryRegistry: registry,
+    expenseSplitRules,
+    settings,
+    incomeConfig: null,
+    goals,
+    goalMovements,
+    savedSavingsPlan: savedPlanNov,
+    habitualSavingsPlan: null,
+    options: {
+      includeMonthSummary: true,
+      includeCategoryTotals: true,
+      includePrevMonthComparison: false,
+      includeCommonAccountForecast: true,
+      includeSavingsSummary: true,
+    },
+  });
+  assert.ok(geminiText.includes('Persona A') && geminiText.includes('Persona B'));
+  assert.ok(!geminiText.includes('Alex') && !geminiText.includes('Marta'));
+  assert.ok(!geminiText.includes('3.456') && !geminiText.includes('3456') && !geminiText.includes('2.304') && !geminiText.includes('2304'));
+  assert.ok(!geminiText.includes('Nota confidencial'));
+  assert.ok(!geminiText.includes('Regalo sorpresa') && !geminiText.includes('999'));
+  assert.ok(!geminiText.includes('Viaje Japón')); // metas anonimizadas
+
+  // 10) DemoHouseholdRepository.fetchGoals y fetchGoalMovements son solo lectura
+  const demoRepo = new DemoHouseholdRepository();
+  const demoGoals = await demoRepo.fetchGoals('demo_hogar_santsadurni');
+  const demoMovs = await demoRepo.fetchGoalMovements('demo_hogar_santsadurni');
+  assert.ok(demoGoals.length > 0);
+  assert.ok(demoMovs.length > 0);
+});
+
+test('askNido v2: categoría personalizada y archivada con movimientos, pagado vs asumido (100 € al 50/50), Cuenta común sin atribución individual, presupuesto 0 € vs sin presupuesto, desambiguación, caché retirada y plantillas Gemini rápida/detallada', () => {
+  const customMascotas: CustomCategory = {
+    id: 'cat_mascotas',
+    name: 'Mascotas',
+    icon: 'heart',
+    color: '#0D9488',
+    order: 1,
+    archived: false,
+    csvKeywords: '',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const archivedReforma: CustomCategory = {
+    id: 'cat_reforma_vieja',
+    name: 'Reforma terraza',
+    icon: 'wrench',
+    color: '#78716C',
+    order: 2,
+    archived: true,
+    csvKeywords: '',
+    createdAt: '2025-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const archivedUnused: CustomCategory = {
+    id: 'cat_archivada_vacia',
+    name: 'Sin movimientos',
+    icon: 'tag',
+    color: '#64748B',
+    order: 3,
+    archived: true,
+    csvKeywords: '',
+    createdAt: '2025-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+
+  const registry = buildCategoryRegistry([customMascotas, archivedReforma, archivedUnused], {});
+  const monthKey = '2026-11';
+  const prevMonthKey = '2026-10';
+  const todayISO = '2026-11-15';
+
+  const txsNov: Transaction[] = [
+    // Gasto de 100 € al 50/50 pagado por A en Supermercado
+    {
+      id: 'tx_100_a',
+      monthKey,
+      concept: 'Compra semanal A',
+      category: 'supermercado',
+      amount: 100,
+      date: '2026-11-05',
+      paidBy: 'uA',
+      recurringId: null,
+      splitPctA: 50,
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: false,
+      createdBy: 'uA',
+      notes: 'Nota secreta de compra A',
+      createdAt: '2026-11-05T00:00:00.000Z',
+      updatedAt: '2026-11-05T00:00:00.000Z',
+    },
+    // Gasto de 200 € al 60/40 pagado desde Cuenta común en Mascotas (personalizada)
+    {
+      id: 'tx_200_common',
+      monthKey,
+      concept: 'Veterinario anual',
+      category: 'cat_mascotas',
+      amount: 200,
+      date: '2026-11-06',
+      paidBy: COMMON_ACCOUNT_ID,
+      recurringId: null,
+      splitPctA: 60,
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: false,
+      createdBy: 'uB',
+      notes: '',
+      createdAt: '2026-11-06T00:00:00.000Z',
+      updatedAt: '2026-11-06T00:00:00.000Z',
+    },
+    // Gasto en categoría ARCHIVADA con movimiento histórico en el mes
+    {
+      id: 'tx_archived_cat',
+      monthKey,
+      concept: 'Macetas terraza',
+      category: 'cat_reforma_vieja',
+      amount: 45,
+      date: '2026-11-07',
+      paidBy: 'uB',
+      recurringId: null,
+      splitPctA: 50,
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: false,
+      createdBy: 'uB',
+      notes: '',
+      createdAt: '2026-11-07T00:00:00.000Z',
+      updatedAt: '2026-11-07T00:00:00.000Z',
+    },
+    // Gasto PRIVADO de 500 € -> debe excluirse SIEMPRE
+    {
+      id: 'tx_priv_500',
+      monthKey,
+      concept: 'Capricho privado',
+      category: 'supermercado',
+      amount: 500,
+      date: '2026-11-08',
+      paidBy: 'uA',
+      recurringId: null,
+      splitPctA: 100,
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: true,
+      createdBy: 'uA',
+      notes: 'Privado',
+      createdAt: '2026-11-08T00:00:00.000Z',
+      updatedAt: '2026-11-08T00:00:00.000Z',
+    },
+    // Liquidación de 80 € -> debe excluirse SIEMPRE
+    {
+      id: 'tx_settlement_80',
+      monthKey,
+      concept: 'Liquidación entre pareja',
+      category: 'liquidacion',
+      amount: 80,
+      date: '2026-11-09',
+      paidBy: 'uB',
+      recurringId: null,
+      splitPctA: 50,
+      isSettlement: true,
+      settlementTo: 'uA',
+      isPrivate: false,
+      createdBy: 'uB',
+      notes: '',
+      createdAt: '2026-11-09T00:00:00.000Z',
+      updatedAt: '2026-11-09T00:00:00.000Z',
+    },
+  ];
+
+  const txsOct: Transaction[] = [
+    {
+      id: 'tx_oct_super_60',
+      monthKey: prevMonthKey,
+      concept: 'Supermercado octubre',
+      category: 'supermercado',
+      amount: 60,
+      date: '2026-10-04',
+      paidBy: 'uB',
+      recurringId: null,
+      splitPctA: 50,
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: false,
+      createdBy: 'uB',
+      notes: '',
+      createdAt: '2026-10-04T00:00:00.000Z',
+      updatedAt: '2026-10-04T00:00:00.000Z',
+    },
+  ];
+
+  // 1) Categorías seleccionables: incluye Mascotas (personalizada) y Reforma terraza (archivada con movimiento), excluye archivada sin movimientos
+  const selectable = getAskNidoSelectableCategories(registry, txsNov);
+  assert.ok(selectable.some((c) => c.id === 'cat_mascotas' && c.isCustom && !c.archived));
+  assert.ok(selectable.some((c) => c.id === 'cat_reforma_vieja' && c.archived));
+  assert.ok(!selectable.some((c) => c.id === 'cat_archivada_vacia'));
+
+  // 2) Cómputo de persona y reparto exacto en céntimos:
+  //    En Supermercado: 100 € al 50/50 pagados por A (excluye 500 € privados)
+  const superMetrics = computePersonExpenseMetrics(txsNov, 'uA', 'uB', 'supermercado');
+  assert.equal(superMetrics.paidByA, 100);
+  assert.equal(superMetrics.paidByB, 0);
+  assert.equal(superMetrics.paidByCommon, 0);
+  assert.equal(superMetrics.shareA, 50);
+  assert.equal(superMetrics.shareB, 50);
+
+  //    Global mes: A pagó 100, B pagó 45 (excluye liquidación 80), Cuenta común pagó 200 (NO atribuido a A ni B).
+  //    Asumido: A = 50 + 120 + 22.50 = 192.50; B = 50 + 80 + 22.50 = 152.50; suma = 345.00 exacto.
+  const allMetrics = computePersonExpenseMetrics(txsNov, 'uA', 'uB');
+  assert.equal(allMetrics.paidByA, 100);
+  assert.equal(allMetrics.paidByB, 45);
+  assert.equal(allMetrics.paidByCommon, 200);
+  assert.equal(allMetrics.shareA, 192.5);
+  assert.equal(allMetrics.shareB, 152.5);
+  assert.equal(roundCents(allMetrics.shareA + allMetrics.shareB), allMetrics.totalShared);
+
+  const sharedMap = new Map<string, readonly Transaction[]>([
+    [monthKey, txsNov],
+    [prevMonthKey, txsOct],
+  ]);
+
+  const baseCtx = {
+    selectedMonthKey: monthKey,
+    todayISO,
+    viewerIsMemberA: true,
+    memberAUid: 'uA',
+    memberBUid: 'uB',
+    shortNameA: 'Alex',
+    shortNameB: 'Marta',
+    hasPartner: true,
+    effectiveSplitPctA: 60,
+    sharedTransactionsByMonth: sharedMap,
+    hasSharedHistoryLoaded: true,
+    closedMonthKeys: new Set<string>(),
+    recurring: [],
+    budgetForMonth: (mk: string) =>
+      mk === monthKey
+        ? {
+            monthKey,
+            limits: { supermercado: 300, ocio: 0 },
+            updatedAt: '2026-11-01T00:00:00.000Z',
+          }
+        : null,
+    plannedCommonCategoryIds: [],
+    manualBalance: null,
+    categoryRegistry: registry,
+    expenseSplitRules: null,
+    settings: null,
+    incomeConfig: null,
+    goals: [],
+    goalMovements: [],
+    savingsPlanForMonth: () => null,
+    habitualSavingsPlan: null,
+  };
+
+  // 3) Consulta pagado vs asumido en Supermercado (100 € 50/50 pagado por A)
+  const rPaidA = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Cuánto he pagado yo en Supermercado?',
+  });
+  assert.equal(rPaidA.kind, 'answer');
+  assert.equal(rPaidA.intent, 'person_paid');
+  assert.ok(rPaidA.headline.includes('100,00'));
+  assert.ok(!rPaidA.headline.includes('600') && !rPaidA.headline.includes('500'));
+  assert.ok(rPaidA.actions.some((a) => a.type === 'filter_transactions' && a.categoryId === 'supermercado' && a.payerId === 'uA'));
+
+  const rShareA = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Cuánto me corresponde asumir en Supermercado?',
+  });
+  assert.equal(rShareA.kind, 'answer');
+  assert.equal(rShareA.intent, 'person_share');
+  assert.ok(rShareA.headline.includes('50,00'));
+
+  const rShareB = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Cuánto le corresponde asumir a Marta en Supermercado?',
+  });
+  assert.equal(rShareB.kind, 'answer');
+  assert.equal(rShareB.intent, 'person_share');
+  assert.ok(rShareB.headline.includes('50,00'));
+
+  // 4) Pagado desde Cuenta común no se atribuye a A ni B
+  const rPaidCommon = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Cuánto se ha pagado desde Cuenta común?',
+  });
+  assert.equal(rPaidCommon.kind, 'answer');
+  assert.equal(rPaidCommon.intent, 'person_paid');
+  assert.ok(rPaidCommon.headline.includes('200,00'));
+  assert.ok(rPaidCommon.actions.some((a) => a.type === 'filter_transactions' && a.payerId === COMMON_ACCOUNT_ID));
+
+  // 5) Desambiguación explícita ante «¿Cuánto ha gastado Marta?»
+  const rAmbigPerson = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Cuánto ha gastado Marta?',
+  });
+  assert.equal(rAmbigPerson.kind, 'clarification');
+  assert.equal(rAmbigPerson.clarificationOptions?.length, 2);
+  assert.equal(rAmbigPerson.clarificationOptions?.[0]?.override.intent, 'person_paid');
+  assert.equal(rAmbigPerson.clarificationOptions?.[1]?.override.intent, 'person_share');
+
+  // 6) Categoría personalizada (Mascotas) y archivada con movimientos (Reforma terraza)
+  const rCustom = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Cuánto hemos gastado en Mascotas?',
+  });
+  assert.equal(rCustom.kind, 'answer');
+  assert.ok(rCustom.headline.includes('200,00'));
+
+  const rArchived = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Cuánto hemos gastado en Reforma terraza?',
+    explicitOverride: { intent: 'category_spend_and_budget', categoryId: 'cat_reforma_vieja', monthKey },
+  });
+  assert.equal(rArchived.kind, 'answer');
+  assert.ok(rArchived.headline.includes('45,00'));
+
+  // 7) Presupuesto restante: límite explícito 0 € vs sin presupuesto configurado vs límite > 0
+  const rBudgetZero = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Cuánto queda del presupuesto de Ocio?',
+    explicitOverride: { intent: 'category_budget_remaining', categoryId: 'ocio', monthKey },
+  });
+  assert.equal(rBudgetZero.kind, 'answer');
+  assert.ok(rBudgetZero.headline.includes('0,00') && rBudgetZero.headline.toLowerCase().includes('límite'));
+
+  const rBudgetNone = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Cuánto queda del presupuesto de Mascotas?',
+    explicitOverride: { intent: 'category_budget_remaining', categoryId: 'cat_mascotas', monthKey },
+  });
+  assert.equal(rBudgetNone.kind, 'answer');
+  assert.ok(rBudgetNone.headline.toLowerCase().includes('sin presupuesto'));
+
+  const rBudgetPos = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Cuánto queda del presupuesto de Supermercado?',
+    explicitOverride: { intent: 'category_budget_remaining', categoryId: 'supermercado', monthKey },
+  });
+  assert.equal(rBudgetPos.kind, 'answer');
+  assert.ok(rBudgetPos.headline.includes('200,00'));
+
+  // 8) Comparativa de categoría frente al mes anterior (tramo parcial días 1–15: 100 € vs 60 € = +40 €)
+  const rCatPrev = executeAskNidoQuery({
+    ...baseCtx,
+    question: '¿Cómo ha cambiado Supermercado frente al mes anterior?',
+    explicitOverride: { intent: 'category_vs_prev_month', categoryId: 'supermercado', monthKey },
+  });
+  assert.equal(rCatPrev.kind, 'answer');
+  assert.equal(rCatPrev.intent, 'category_vs_prev_month');
+  assert.ok(rCatPrev.headline.includes('40,00'));
+  assert.ok(rCatPrev.lines.some((l) => l.includes('días 1–15')));
+
+  // 9) Limpieza segura de cachés del modelo local retirado: nunca toca Workbox ni catálogo
+  assert.equal(isRetiredLocalModelCacheName('transformers-cache'), true);
+  assert.equal(isRetiredLocalModelCacheName('transformers-meta'), true);
+  assert.equal(isRetiredLocalModelCacheName('onnxruntime-wasm'), true);
+  assert.equal(isRetiredLocalModelCacheName('workbox-precache-v2-https://nido.app/'), false);
+  assert.equal(isRetiredLocalModelCacheName('nido-offline-cache'), false);
+  assert.equal(isRetiredLocalModelCacheName('mercadona-catalog-v1'), false);
+
+  // 10) Plantillas Gemini «Respuesta rápida» vs «Análisis detallado» (sin nombres, salarios, conceptos, notas ni privados)
+  const quickPrompt = buildGeminiExportPrompt({
+    question: '¿Cómo vamos en Supermercado?',
+    format: 'quick',
+    monthKey,
+    todayISO,
+    sharedTransactions: txsNov,
+    recurring: [],
+    budget: { monthKey, limits: { supermercado: 300 }, updatedAt: '2026-11-01T00:00:00.000Z' },
+    effectiveSplitPctA: 60,
+    plannedCommonCategoryIds: [],
+    manualBalance: null,
+    categoryRegistry: registry,
+    expenseSplitRules: null,
+    settings: null,
+    incomeConfig: null,
+    goals: [],
+    goalMovements: [],
+    savedSavingsPlan: null,
+    habitualSavingsPlan: null,
+    options: {
+      includeMonthSummary: true,
+      includeCategoryTotals: true,
+      includePrevMonthComparison: false,
+      includeCommonAccountForecast: false,
+      includeSavingsSummary: false,
+    },
+  });
+  assert.ok(quickPrompt.includes('Responde de forma breve'));
+  assert.ok(quickPrompt.includes('Supermercado'));
+  assert.ok(!quickPrompt.includes('Alex') && !quickPrompt.includes('Marta'));
+  assert.ok(!quickPrompt.includes('Compra semanal A') && !quickPrompt.includes('Nota secreta'));
+  assert.ok(!quickPrompt.includes('Capricho privado') && !quickPrompt.includes('500'));
+
+  const detailedPrompt = buildGeminiExportPrompt({
+    question: 'Analiza las diferencias del mes',
+    format: 'detailed',
+    monthKey,
+    todayISO,
+    sharedTransactions: txsNov,
+    previousMonthSharedTransactions: txsOct,
+    recurring: [],
+    budget: { monthKey, limits: { supermercado: 300 }, updatedAt: '2026-11-01T00:00:00.000Z' },
+    effectiveSplitPctA: 60,
+    plannedCommonCategoryIds: [],
+    manualBalance: null,
+    categoryRegistry: registry,
+    expenseSplitRules: null,
+    settings: null,
+    incomeConfig: null,
+    goals: [],
+    goalMovements: [],
+    savedSavingsPlan: null,
+    habitualSavingsPlan: null,
+    options: {
+      includeMonthSummary: true,
+      includeCategoryTotals: true,
+      includePrevMonthComparison: true,
+      includeCommonAccountForecast: false,
+      includeSavingsSummary: false,
+    },
+  });
+  assert.ok(detailedPrompt.includes('análisis estructurado'));
+  assert.ok(detailedPrompt.includes('Comparativa frente a'));
+  assert.ok(!detailedPrompt.includes('Alex') && !detailedPrompt.includes('Marta'));
+  assert.ok(!detailedPrompt.includes('Compra semanal A') && !detailedPrompt.includes('Capricho privado'));
+});
+
+test('82. Compra — Pegar lista: parser local (viñetas, números, casillas, cantidades, comas decimales, «y» y líneas ambiguas)', () => {
+  const note = [
+    '• leche x6',
+    '1. 12 huevos',
+    '[x] 1,5 kg de patatas',
+    '✅ 2 paquetes de arroz',
+    '- detergente',
+    '2) jamón y queso',
+    'pan, aceite, 1,5 kg de manzanas',
+    'Leche, sin lactosa',
+    '- 1/2 kg de tomates',
+    '- 2-3 aguacates',
+    '- un par de limones',
+    '- 2 bolsas de hielo',
+    '- 4 quesos pizza',
+  ].join('\n');
+
+  const res = parsePastedShoppingList(note);
+  assert.equal(res.hadCheckedMarkers, true);
+  assert.equal(res.truncatedCount, 0);
+
+  // Casillas marcadas nunca marcan como comprado; todas las filas llegan como borradores pendientes
+  assert.equal(res.items[0].text, 'leche');
+  assert.equal(res.items[0].qty, 6);
+  assert.equal(res.items[0].unit, '');
+  assert.equal(res.items[0].needsReview, false);
+
+  assert.equal(res.items[1].text, 'huevos');
+  assert.equal(res.items[1].qty, 12);
+  assert.equal(res.items[1].unit, '');
+
+  assert.equal(res.items[2].text, 'patatas');
+  assert.equal(res.items[2].qty, 1.5);
+  assert.equal(res.items[2].unit, 'kg');
+  assert.equal(res.items[2].hadCheckedMarker, true);
+
+  assert.equal(res.items[3].text, 'arroz');
+  assert.equal(res.items[3].qty, 2);
+  assert.equal(res.items[3].unit, 'paq');
+  assert.equal(res.items[3].hadCheckedMarker, true);
+
+  assert.equal(res.items[4].text, 'detergente');
+  assert.equal(res.items[4].qty, 1);
+  assert.equal(res.items[4].unit, '');
+
+  // Nunca dividir por «y»
+  assert.equal(res.items[5].text, 'jamón y queso');
+  assert.equal(res.items[5].qty, 1);
+
+  // Comas inequívocas dividen, conservando la coma decimal en «1,5 kg»
+  assert.equal(res.items[6].text, 'pan');
+  assert.equal(res.items[7].text, 'aceite');
+  assert.equal(res.items[8].text, 'manzanas');
+  assert.equal(res.items[8].qty, 1.5);
+  assert.equal(res.items[8].unit, 'kg');
+
+  // Modificador tras coma («Leche, sin lactosa») se conserva unido
+  assert.equal(res.items[9].text, 'Leche, sin lactosa');
+  assert.equal(res.items[9].qty, 1);
+
+  // Líneas ambiguas se conservan intactas marcadas para revisión sin inventar cantidades ni unidades
+  assert.equal(res.items[10].text, '1/2 kg de tomates');
+  assert.equal(res.items[10].needsReview, true);
+  assert.equal(res.items[10].qty, 1);
+  assert.equal(res.items[10].unit, '');
+
+  assert.equal(res.items[11].text, '2-3 aguacates');
+  assert.equal(res.items[11].needsReview, true);
+
+  assert.equal(res.items[12].text, 'un par de limones');
+  assert.equal(res.items[12].needsReview, true);
+
+  assert.equal(res.items[13].text, '2 bolsas de hielo');
+  assert.equal(res.items[13].needsReview, true);
+  assert.equal(res.items[13].unit, '');
+
+  // Nombres que empiezan por número («4 quesos pizza») no se trocean como cantidad
+  assert.equal(res.items[14].text, '4 quesos pizza');
+  assert.equal(res.items[14].qty, 1);
+  assert.equal(res.items[14].needsReview, false);
+});
+
+test('83. Compra — Buscador menos exigente: orden, prefijos, formatos, erratas, polaridad y sin ruido en palabras cortas', () => {
+  const sampleMercadona = preindexMercadonaCatalog([
+    {
+      id: 'mc_leche_sl_1l',
+      name: 'Leche semidesnatada sin lactosa',
+      brand: 'Hacendado',
+      format: 'Brick 1 L',
+      section: 'Lácteos, quesos y bebidas vegetales',
+      defaultUnit: 'L',
+      sourceRef: 'off:10',
+      source: 'openfoodfacts_odbl',
+      addedAt: '2026-11-23',
+    },
+    {
+      id: 'mc_leche_sl_6l',
+      name: 'Leche semidesnatada sin lactosa',
+      brand: 'Hacendado',
+      format: 'Pack 6 x 1 L',
+      section: 'Lácteos, quesos y bebidas vegetales',
+      defaultUnit: 'paq',
+      sourceRef: 'off:11',
+      source: 'openfoodfacts_odbl',
+      addedAt: '2026-11-23',
+    },
+    {
+      id: 'mc_yogur_sin_azucar',
+      name: 'Yogur natural concentrado sin azúcar',
+      brand: 'Hacendado',
+      format: '500 g',
+      section: 'Lácteos, quesos y bebidas vegetales',
+      defaultUnit: 'ud',
+      sourceRef: 'off:12',
+      source: 'openfoodfacts_odbl',
+      addedAt: '2026-11-23',
+    },
+    {
+      id: 'mc_yogur_con_azucar',
+      name: 'Yogur natural con azúcar de caña',
+      brand: 'Hacendado',
+      format: '500 g',
+      section: 'Lácteos, quesos y bebidas vegetales',
+      defaultUnit: 'ud',
+      sourceRef: 'off:13',
+      source: 'openfoodfacts_odbl',
+      addedAt: '2026-11-23',
+    },
+    {
+      id: 'mc_te_verde',
+      name: 'Té verde',
+      brand: 'Hacendado',
+      format: '20 bolsitas',
+      section: 'Desayuno, café y dulces',
+      defaultUnit: 'caja',
+      sourceRef: 'off:14',
+      source: 'openfoodfacts_odbl',
+      addedAt: '2026-11-23',
+    },
+    {
+      id: 'mc_aceite',
+      name: 'Aceite de oliva virgen extra',
+      brand: 'Hacendado',
+      format: '1 L',
+      section: 'Despensa, arroz, pasta y conservas',
+      defaultUnit: 'botella',
+      sourceRef: 'off:15',
+      source: 'openfoodfacts_odbl',
+      addedAt: '2026-11-23',
+    },
+    {
+      id: 'mc_sal',
+      name: 'Sal fina yodada',
+      brand: 'Hacendado',
+      format: '1 kg',
+      section: 'Despensa, arroz, pasta y conservas',
+      defaultUnit: 'paq',
+      sourceRef: 'off:16',
+      source: 'openfoodfacts_odbl',
+      addedAt: '2026-11-23',
+    },
+  ]);
+
+  const householdCatalog = [
+    {
+      id: 'prod_pan_del_hogar_1',
+      text: 'Pan de masa madre',
+      defaultUnit: 'ud',
+      favorite: false,
+      usageCount: 8,
+      lastUsedAt: '2026-11-25T10:00:00.000Z',
+      section: 'Panadería y bollería' as const,
+      sourceType: 'custom' as const,
+      createdBy: 'uid_alex',
+      createdAt: '2026-11-01T10:00:00.000Z',
+      updatedAt: '2026-11-25T10:00:00.000Z',
+    },
+    {
+      id: 'prod_leche_hogar_1',
+      text: 'Leche semidesnatada sin lactosa',
+      defaultUnit: 'L',
+      brand: 'Asturiana',
+      format: '1 L',
+      favorite: true,
+      usageCount: 14,
+      lastUsedAt: '2026-11-28T10:00:00.000Z',
+      section: 'Lácteos, quesos y bebidas vegetales' as const,
+      sourceType: 'custom' as const,
+      createdBy: 'uid_alex',
+      createdAt: '2026-11-01T10:00:00.000Z',
+      updatedAt: '2026-11-28T10:00:00.000Z',
+    },
+  ];
+
+  // 1) Palabras en cualquier orden + prefijos + tildes/mayúsculas + prioridad del hogar habitual
+  const reordered = searchShoppingSuggestions(
+    'sin lactosa LECHE',
+    householdCatalog,
+    sampleMercadona,
+    10
+  );
+  assert.ok(reordered.length >= 3);
+  assert.equal(reordered[0].brand, 'Asturiana'); // producto habitual/favorito del hogar primero
+  // Dos tamaños distintos (1 L y Pack 6 x 1 L) se mantienen separados
+  assert.ok(reordered.some((s) => s.catalogId === 'mc_leche_sl_1l'));
+  assert.ok(reordered.some((s) => s.catalogId === 'mc_leche_sl_6l'));
+
+  // 2) Equivalencias de formato («1l» <-> «1 L», «500g» <-> «500 g») y búsqueda por marca
+  assert.equal(normalizeShoppingSearchText('Brick 1 L'), 'brick 1l');
+  assert.equal(normalizeShoppingSearchText('500 g'), '500g');
+  const formatHit = searchShoppingSuggestions('leche hacendado 1l', householdCatalog, sampleMercadona, 10);
+  assert.ok(formatHit.some((s) => s.catalogId === 'mc_leche_sl_1l'));
+  const format500g = searchShoppingSuggestions('yogur 500g', householdCatalog, sampleMercadona, 10);
+  assert.equal(format500g.length, 2);
+
+  // 3) Protección de polaridad: «con azúcar» NO devuelve «sin azúcar» (ni por prefijo de «concentrado»)
+  const conAzucar = searchShoppingSuggestions('yogur con azucar', householdCatalog, sampleMercadona, 10);
+  assert.equal(conAzucar.length, 1);
+  assert.equal(conAzucar[0].catalogId, 'mc_yogur_con_azucar');
+
+  const sinAzucar = searchShoppingSuggestions('yogur sin azucar', householdCatalog, sampleMercadona, 10);
+  assert.equal(sinAzucar.length, 1);
+  assert.equal(sinAzucar[0].catalogId, 'mc_yogur_sin_azucar');
+
+  // 4) Tolerancia a erratas en términos largos cuando no hay coincidencias exactas
+  const typoLeche = searchShoppingSuggestions('leceh lacotsa', householdCatalog, sampleMercadona, 10);
+  assert.ok(typoLeche.some((s) => s.text === 'Leche semidesnatada sin lactosa'));
+
+  const typoAguacate = searchShoppingSuggestions('aguacte', householdCatalog, sampleMercadona, 10);
+  assert.ok(typoAguacate.some((s) => s.text === 'Aguacates'));
+
+  // 5) Palabras cortas («té», «sal») NO devuelven ruido ni fuerzan erratas
+  const shortTe = searchShoppingSuggestions('té', householdCatalog, sampleMercadona, 10);
+  assert.ok(shortTe.some((s) => s.catalogId === 'mc_te_verde'));
+  assert.equal(shortTe.some((s) => s.catalogId === 'mc_aceite'), false);
+
+  const shortTypoSal = searchShoppingSuggestions('sxl', householdCatalog, sampleMercadona, 10);
+  assert.equal(shortTypoSal.length, 0);
+
+  // 6) Respeta filtro de sección
+  const sectionFiltered = searchShoppingSuggestions(
+    'leche',
+    householdCatalog,
+    sampleMercadona,
+    10,
+    'Bebidas'
+  );
+  assert.equal(sectionFiltered.length, 0);
+});
+
+test('84. Compra — Pegar lista: criterios de Mis listas, reintento tras fallo parcial sin duplicar y sin gastos ni texto crudo', () => {
+  const livePending: ShoppingItem[] = [
+    {
+      id: 'item_leche',
+      text: 'Leche entera',
+      qty: 2,
+      unit: 'L',
+      done: false,
+      addedBy: 'uid_alex',
+      createdAt: '2026-11-20T10:00:00.000Z',
+      updatedAt: '2026-11-20T10:00:00.000Z',
+    },
+    {
+      id: 'item_patatas',
+      text: 'Patatas',
+      qty: 1,
+      unit: 'kg',
+      done: false,
+      addedBy: 'uid_alex',
+      createdAt: '2026-11-20T10:00:00.000Z',
+      updatedAt: '2026-11-20T10:00:00.000Z',
+    },
+  ];
+
+  const rows: PastedShoppingDraftRow[] = [
+    { rowId: 'r1', text: 'Leche entera', qty: 3, unit: 'L', included: true },
+    { rowId: 'r2', text: 'Leche desnatada', qty: 2, unit: 'L', included: true }, // variante distinta: NO fusionar
+    { rowId: 'r3', text: 'Patatas', qty: 4, unit: 'ud', included: true }, // unidad incompatible
+    { rowId: 'r4', text: 'Detergente', qty: 1, unit: '', included: true },
+    { rowId: 'r5', text: 'Descartado', qty: 1, unit: '', included: false }, // desmarcado: NO añadir ni recordar
+  ];
+
+  // Por defecto ('missing_only'): solo añade los que faltan (Leche desnatada + Detergente)
+  const planMissing = planPastedShoppingImport({
+    rows,
+    livePendingItems: livePending,
+    mode: 'missing_only',
+  });
+  assert.equal(planMissing.toAddCount, 2);
+  assert.equal(planMissing.toUpdateCount, 0);
+  assert.equal(planMissing.alreadyInListCount, 2); // Leche entera + Patatas (otra unidad)
+  assert.equal(planMissing.rowPlans['r1'].status, 'already_in_list');
+  assert.equal(planMissing.rowPlans['r2'].status, 'create');
+  assert.equal(planMissing.rowPlans['r3'].status, 'already_in_list');
+  assert.equal(planMissing.rowPlans['r4'].status, 'create');
+  assert.equal(planMissing.rowPlans['r5'].status, 'excluded');
+  assert.equal(
+    planMissing.catalogToRemember.some((c) => c.text === 'Descartado'),
+    false
+  );
+
+  // Modo explícito ('sum_quantities'): suma solo con unidad compatible y añade aparte la unidad incompatible
+  const planSum = planPastedShoppingImport({
+    rows,
+    livePendingItems: livePending,
+    mode: 'sum_quantities',
+  });
+  assert.equal(planSum.toUpdateCount, 1);
+  assert.equal(planSum.toUpdate[0].id, 'item_leche');
+  assert.equal(planSum.toUpdate[0].qty, 5);
+  assert.equal(planSum.toAddCount, 3); // Leche desnatada + Patatas (ud aparte) + Detergente
+  assert.equal(planSum.separateUnitCount, 1);
+  assert.equal(planSum.rowPlans['r3'].status, 'create_separate_unit');
+
+  // Simular fallo parcial: r2 ya se guardó (committed: true), r4 quedó pendiente -> el reintento SOLO envía r4
+  const rowsAfterPartial: PastedShoppingDraftRow[] = rows.map((r) =>
+    r.rowId === 'r2' ? { ...r, committed: true } : r
+  );
+  const retryPlan = planPastedShoppingImport({
+    rows: rowsAfterPartial,
+    livePendingItems: [
+      ...livePending,
+      {
+        id: 'item_leche_desnatada_saved',
+        text: 'Leche desnatada',
+        qty: 2,
+        unit: 'L',
+        done: false,
+        addedBy: 'uid_alex',
+        createdAt: '2026-11-20T10:05:00.000Z',
+        updatedAt: '2026-11-20T10:05:00.000Z',
+      },
+    ],
+    mode: 'missing_only',
+  });
+  assert.equal(retryPlan.committedCount, 1);
+  assert.equal(retryPlan.toAddCount, 1);
+  assert.equal(retryPlan.toCreate[0].text, 'Detergente');
+  assert.equal(retryPlan.rowPlans['r2'].status, 'committed');
+});
+
+test('85. Compra — Recordar productos nuevos del hogar (alta normal + Pegar lista, sin favoritos, dedup seguro y Dejar de sugerir)', async () => {
+  const repo = new DemoHouseholdRepository();
+  const hid = 'demo_hogar';
+  const actor = { uid: 'uid_alex', displayName: 'Alex', photoURL: '' };
+
+  let liveItems: ShoppingItem[] = [];
+  let liveCatalog: import('../types/nido').ShoppingCatalogItem[] = [];
+  let liveTemplates: ShoppingListTemplate[] = [];
+  let liveTxs: Transaction[] = [];
+  const unsubShop = repo.subscribeShopping(hid, (d) => { liveItems = d; });
+  const unsubCat = repo.subscribeShoppingCatalog(hid, (d) => { liveCatalog = d; });
+  const unsubTpl = repo.subscribeShoppingTemplates(hid, (d) => { liveTemplates = d; });
+  const unsubTx = repo.subscribeTransactionsByMonth(hid, actor.uid, '2026-11', (d) => { liveTxs = d; });
+
+  const initialTxCount = liveTxs.length;
+
+  // 1) Alta mediante «Pegar lista» con un producto nuevo del hogar y otro de Mercadona
+  const pastePlan = planPastedShoppingImport({
+    rows: [
+      {
+        rowId: 'p1',
+        text: 'Pan de espelta artesanal',
+        qty: 2,
+        unit: 'ud',
+        included: true,
+        sourceType: 'custom',
+      },
+      {
+        rowId: 'p2',
+        text: 'Leche semidesnatada sin lactosa',
+        qty: 6,
+        unit: 'L',
+        included: true,
+        catalogId: 'mc_leche_sl_01',
+        brand: 'Hacendado',
+        format: '1 L',
+        sourceType: 'mercadona',
+      },
+    ],
+    livePendingItems: liveItems,
+    mode: 'missing_only',
+  });
+
+  const commitRes = await repo.commitShoppingBulkImport(
+    hid,
+    {
+      toCreate: pastePlan.toCreate,
+      toUpdate: pastePlan.toUpdate,
+      catalogToRemember: pastePlan.catalogToRemember,
+    },
+    actor
+  );
+  assert.equal(commitRes.createdCount, 2);
+  assert.equal(commitRes.failedRowIds.length, 0);
+  // Nunca genera gastos
+  assert.equal(liveTxs.length, initialTxCount);
+
+  // Producto propio guardado en catálogo del hogar, NO marcado favorito, sin qty almacenada
+  const customEntry = liveCatalog.find((c) => c.text === 'Pan de espelta artesanal');
+  assert.ok(customEntry);
+  assert.equal(Boolean(customEntry.favorite), false);
+  assert.equal(isCustomHouseholdCatalogItem(customEntry), true);
+  assert.equal('qty' in customEntry, false);
+
+  // Producto de Mercadona reutiliza su catalogId y NO crea copia personalizada
+  const mercEntry = liveCatalog.find((c) => c.catalogId === 'mc_leche_sl_01');
+  assert.ok(mercEntry);
+  assert.equal(mercEntry.sourceType, 'mercadona');
+  assert.equal(isCustomHouseholdCatalogItem(mercEntry), false);
+
+  // 2) Deduplicación por mayúsculas/tildes/espacios conserva el nombre visible original sin duplicar
+  await repo.upsertShoppingCatalogItem(
+    hid,
+    { text: '  pan de espelta   artesanal ', defaultUnit: 'ud', sourceType: 'custom' },
+    actor
+  );
+  const matchingCustom = liveCatalog.filter(
+    (c) => c.text.toLowerCase().includes('espelta')
+  );
+  assert.equal(matchingCustom.length, 1);
+  assert.equal(matchingCustom[0].text, 'Pan de espelta artesanal');
+  assert.equal(matchingCustom[0].usageCount, 2);
+
+  // Variantes/formatos distintos NO se fusionan
+  await repo.upsertShoppingCatalogItem(
+    hid,
+    { text: 'Pan de espelta artesanal', format: '500 g', sourceType: 'custom' },
+    actor
+  );
+  const withFormatVariant = liveCatalog.filter((c) => c.text === 'Pan de espelta artesanal');
+  assert.equal(withFormatVariant.length, 2);
+
+  // 3) Sobrevive tras tachar y borrar de la lista activa
+  const addedListItem = liveItems.find((i) => i.text === 'Pan de espelta artesanal')!;
+  assert.ok(addedListItem);
+  await repo.deleteShoppingItem(hid, addedListItem.id);
+  assert.ok(liveCatalog.some((c) => c.id === customEntry.id));
+
+  // 4) «Dejar de sugerir» quita el producto del catálogo sin tocar la lista activa ni Mis listas
+  const activeItemKeepId = await repo.upsertShoppingItem(
+    hid,
+    { text: 'Pan de espelta artesanal', qty: 1, unit: 'ud', done: false, sourceType: 'custom' },
+    actor
+  );
+  await repo.upsertShoppingTemplate(
+    hid,
+    {
+      name: 'Panadería',
+      items: [{ text: 'Pan de espelta artesanal', qty: 1, unit: 'ud', sourceType: 'custom' }],
+    },
+    actor
+  );
+
+  await repo.deleteShoppingCatalogItem(hid, customEntry.id);
+  assert.equal(liveCatalog.some((c) => c.id === customEntry.id), false);
+  // Lista activa y Mis listas intactas
+  assert.ok(liveItems.some((i) => i.id === activeItemKeepId));
+  assert.ok(
+    liveTemplates.some(
+      (t) => t.name === 'Panadería' && t.items.some((it) => it.text === 'Pan de espelta artesanal')
+    )
+  );
+
+  // 5) Exportar backup no incluye texto crudo pegado de ninguna nota
+  const backup = await repo.exportBackup(hid, actor.uid);
+  assert.equal('rawPastedText' in backup, false);
+
+  unsubShop();
+  unsubCat();
+  unsubTpl();
+  unsubTx();
+});
+
+test('86. Compra — Guardar gasto: clasificación de error sin PII, updatedAt pendiente, fallo/reintento sin duplicar y descuento único en Cuenta común', async () => {
+  // 1) Clasificación de errores de cierre (sin conexión vs rechazado vs confirmación incierta) sin exponer PII ni importes
+  const offlineRes = classifyCheckoutFirestoreError(
+    { code: 'unavailable', message: 'client is offline for Alex 84.50 EUR' },
+    'phase1',
+    'households/hid_secret_123/transactions/tx_chk_1',
+    false
+  );
+  assert.equal(offlineRes.category, 'offline');
+  assert.match(offlineRes.userMessage, /conexión/i);
+  assert.equal(offlineRes.userMessage.includes('hid_secret_123'), false);
+  assert.equal(offlineRes.userMessage.includes('84.50'), false);
+  assert.equal(offlineRes.userMessage.includes('Alex'), false);
+
+  const rejectedRes = classifyCheckoutFirestoreError(
+    { code: 'permission-denied', message: 'Missing or insufficient permissions' },
+    'phase1',
+    'households/hid_secret_123/transactions/tx_chk_1',
+    true
+  );
+  assert.equal(rejectedRes.category, 'rejected');
+  assert.match(rejectedRes.userMessage, /rechaz/i);
+  assert.equal(rejectedRes.code, 'permission-denied');
+  assert.equal(rejectedRes.userMessage.includes('hid_secret_123'), false);
+
+  const uncertainRes = classifyCheckoutFirestoreError(
+    { code: 'deadline-exceeded', message: 'Request timed out' },
+    'phase1',
+    'households/hid_secret_123/shoppingCheckouts/chk_1',
+    true
+  );
+  assert.equal(uncertainRes.category, 'uncertain');
+  assert.match(uncertainRes.userMessage, /Confirmación incierta/i);
+
+  // 2) Validación de snapshot con updatedAt pendiente ('') tras serverTimestamp local
+  const livePendingTsItem: ShoppingItem = {
+    id: 's_fresh',
+    text: 'Leche entera',
+    qty: 6,
+    unit: 'L',
+    done: true,
+    addedBy: 'demo_alex',
+    createdAt: '2026-11-20T10:00:00.000Z',
+    updatedAt: '2026-11-20T10:00:01.000Z',
+  };
+  const snapWithPendingTs = {
+    id: 's_fresh',
+    text: 'Leche entera',
+    qty: 6,
+    unit: 'L',
+    done: true,
+    updatedAt: '',
+  };
+  assert.equal(isShoppingItemUnchangedForCheckout(snapWithPendingTs, livePendingTsItem), true);
+  // Si se cambió cantidad o se desmarcó, sigue detectando conflicto
+  assert.equal(
+    isShoppingItemUnchangedForCheckout(snapWithPendingTs, { ...livePendingTsItem, qty: 4 }),
+    false
+  );
+  assert.equal(
+    isShoppingItemUnchangedForCheckout(snapWithPendingTs, { ...livePendingTsItem, done: false }),
+    false
+  );
+
+  // 3) Flujo completo con DemoHouseholdRepository: marcar 12 productos (fuerza lote de limpieza en fase 2),
+  //    dejar 1 sin marcar, fallar antes de confirmar (no borra nada), luego confirmar gasto y simular fallo
+  //    en limpieza -> reintento limpia sin duplicar gasto
+  const repo = new DemoHouseholdRepository();
+  const hid = 'demo_hogar_santsadurni';
+  const actor = { uid: 'demo_alex', displayName: 'Alex', photoURL: '' };
+
+  let liveItems: ShoppingItem[] = [];
+  let liveTxs: Transaction[] = [];
+  const unsubShop = repo.subscribeShopping(hid, (list) => {
+    liveItems = list;
+  });
+  const unsubTx = repo.subscribeTransactionsByMonth(hid, actor.uid, '2026-11', (list) => {
+    liveTxs = list;
+  });
+
+  const boughtIds: string[] = [];
+  for (let i = 1; i <= 12; i += 1) {
+    const id = await repo.upsertShoppingItem(
+      hid,
+      { text: `Producto compra ${i}`, qty: 1, unit: 'ud', done: true },
+      actor
+    );
+    boughtIds.push(id);
+  }
+  const idUnchecked = await repo.upsertShoppingItem(
+    hid,
+    { text: 'Servilletas pendientes', qty: 1, unit: 'paq', done: false },
+    actor
+  );
+
+  const checkedItems = liveItems.filter((i) => boughtIds.includes(i.id));
+  const snapshots = captureShoppingCheckoutSnapshots(checkedItems);
+  const checkoutId = generateShoppingCheckoutId();
+  const txCountBefore = liveTxs.length;
+
+  const phase1Input = {
+    checkoutId,
+    monthKey: '2026-11',
+    concept: 'Compra semanal prueba',
+    amount: 47.25,
+    date: '2026-11-20',
+    paidBy: COMMON_ACCOUNT_ID,
+    splitPctA: 50,
+    isPrivate: false,
+    notes: '12 productos',
+    snapshots,
+  };
+
+  // Caso A: fallo en fase 1 (no confirmado) -> no se crea gasto y no se retira ningún artículo
+  const inFlight = { current: false };
+  const failedPhase1 = await executeDurableShoppingCheckout({
+    input: phase1Input,
+    inFlightRef: inFlight,
+    commitPhase1: async () => {
+      throw new Error('Fallo simulado antes de confirmar');
+    },
+    cleanupBatch: async () => {
+      throw new Error('No debería llamarse');
+    },
+  });
+  assert.equal(failedPhase1.status, 'phase1_failed');
+  assert.equal(liveTxs.length, txCountBefore);
+  for (const id of boughtIds) {
+    assert.ok(liveItems.some((i) => i.id === id));
+  }
+  assert.ok(liveItems.some((i) => i.id === idUnchecked));
+
+  // Caso B: fase 1 confirma gasto (pagado con Cuenta común) y limpia 10 primeros; falla limpieza del resto (2)
+  let cleanupAttempt = 0;
+  const firstRun = await executeDurableShoppingCheckout({
+    input: phase1Input,
+    inFlightRef: inFlight,
+    commitPhase1: (inp) => repo.commitShoppingCheckoutPhase1(hid, inp, actor),
+    cleanupBatch: async (cid, snapsById) => {
+      cleanupAttempt += 1;
+      if (cleanupAttempt === 1) {
+        throw new Error('Fallo simulado al limpiar lote pendiente');
+      }
+      return repo.cleanupShoppingCheckoutBatch(hid, cid, snapsById);
+    },
+  });
+  assert.equal(firstRun.status, 'cleanup_partial');
+  assert.equal(liveTxs.length, txCountBefore + 1);
+  assert.equal(firstRun.remainingItemIds.length, 2);
+
+  // Caso C: reintento con el mismo checkoutId -> NO duplica gasto y retira únicamente los 2 pendientes de este cierre
+  const retryRun = await executeDurableShoppingCheckout({
+    input: phase1Input,
+    inFlightRef: inFlight,
+    commitPhase1: (inp) => repo.commitShoppingCheckoutPhase1(hid, inp, actor),
+    cleanupBatch: (cid, snapsById) => repo.cleanupShoppingCheckoutBatch(hid, cid, snapsById),
+  });
+  assert.equal(retryRun.status, 'completed');
+  assert.equal(retryRun.reusedExistingExpense, true);
+  assert.equal(liveTxs.length, txCountBefore + 1);
+  for (const id of boughtIds) {
+    assert.equal(liveItems.some((i) => i.id === id), false);
+  }
+  assert.equal(liveItems.some((i) => i.id === idUnchecked), true);
+
+  // El gasto de Compra con pagador Cuenta común descuenta una sola vez en Cuenta común
+  const openingCommon: AccountOpeningBalance = {
+    amount: 500,
+    referenceDate: '2026-11-01',
+    sameDayPolicy: 'count_after_opening',
+    configuredBy: actor.uid,
+    configuredAt: '2026-11-01T08:00:00.000Z',
+  };
+  const checkoutTx = liveTxs.find((t) => t.id === buildCheckoutExpenseId(checkoutId))!;
+  assert.ok(checkoutTx);
+  const commonAfterCheckout = computeCommonAccountBalance({
+    openingBalance: openingCommon,
+    accountMovements: [],
+    transactions: [checkoutTx],
+    monthKey: '2026-11',
+    todayISO: '2026-11-20',
+    memberAUid: 'demo_alex',
+    memberBUid: 'demo_marta',
+  });
+  assert.equal(commonAfterCheckout.chargedOutflowsTotal, 47.25);
+  assert.equal(commonAfterCheckout.registeredBalance, 452.75);
+
+  unsubShop();
+  unsubTx();
+});
+
+test('87. Aportaciones y Cuenta común — reglas mixtas, parcial/repetida, otro miembro en Avanzado, edición/borrado, recibo futuro, saldo inicial mismo día y sin alterar presupuestos ni saldos', () => {
+  // 1) Sugerencia con reglas mixtas (Alquiler 60/40 + Luz 50/50 = 1.000 € -> Alex 580 €, Marta 420 €)
+  //    NO usa un único porcentaje global.
+  const txsMixed: Transaction[] = [];
+  const recsMixed: RecurringExpense[] = [
+    {
+      id: 'rec_alquiler',
+      concept: 'Alquiler',
+      category: 'alquiler',
+      amount: 800,
+      frequency: 'mensual',
+      dayOfMonth: 1,
+      startMonth: '2026-01',
+      splitOverride: 60, // 480 Alex / 320 Marta
+      paidByDefault: COMMON_ACCOUNT_ID,
+      active: true,
+      createdAt: '',
+      updatedAt: '',
+    },
+    {
+      id: 'rec_luz',
+      concept: 'Luz',
+      category: 'luz',
+      amount: 200,
+      frequency: 'mensual',
+      dayOfMonth: 15,
+      startMonth: '2026-01',
+      splitOverride: 50, // 100 Alex / 100 Marta
+      paidByDefault: COMMON_ACCOUNT_ID,
+      active: true,
+      createdAt: '',
+      updatedAt: '',
+    },
+  ];
+
+  const radarNov = computeCommonAccountRadar('2026-11', txsMixed, recsMixed, 50, {
+    todayISO: '2026-11-10',
+  });
+  assert.equal(radarNov.totalMonthlyNeed, 1000);
+  assert.equal(radarNov.monthlyShareA, 580);
+  assert.equal(radarNov.monthlyShareB, 420);
+
+  // Sin aportaciones previas -> sugiere 580 € a Alex
+  const sugA1 = computeContributionSuggestion({
+    destination: COMMON_ACCOUNT_ID,
+    monthKey: '2026-11',
+    contributorUid: memberA.uid,
+    memberAUid: memberA.uid,
+    memberBUid: memberB.uid,
+    hasPartner: true,
+    commonAccountRadar: radarNov,
+    savingsEvaluation: null,
+    effectiveSplitPctA: 50,
+    accountMovements: [],
+    goalMovements: [],
+    isSavingsAccountActive: false,
+  });
+  assert.equal(sugA1.plannedForContributor, 580);
+  assert.equal(sugA1.alreadyContributedByContributor, 0);
+  assert.equal(sugA1.suggestedAmount, 580);
+
+  // Aportación parcial (300 €) -> sugiere lo que queda (280 €)
+  const movPartialA: AccountMovement = {
+    id: 'amv_a1_000001',
+    account: COMMON_ACCOUNT_ID,
+    kind: 'aportacion',
+    amount: 300,
+    date: '2026-11-02',
+    monthKey: '2026-11',
+    contributorUid: memberA.uid,
+    recordedByUid: memberA.uid,
+    note: 'Primera parte',
+    createdAt: '2026-11-02T09:00:00.000Z',
+  };
+  const sugA2 = computeContributionSuggestion({
+    destination: COMMON_ACCOUNT_ID,
+    monthKey: '2026-11',
+    contributorUid: memberA.uid,
+    memberAUid: memberA.uid,
+    memberBUid: memberB.uid,
+    hasPartner: true,
+    commonAccountRadar: radarNov,
+    savingsEvaluation: null,
+    effectiveSplitPctA: 50,
+    accountMovements: [movPartialA],
+    goalMovements: [],
+    isSavingsAccountActive: false,
+  });
+  assert.equal(sugA2.alreadyContributedByContributor, 300);
+  assert.equal(sugA2.suggestedAmount, 280);
+
+  // Avanzado: Alex registra una aportación de Marta (contributorUid !== recordedByUid)
+  const movMartaByAlex: AccountMovement = {
+    id: 'amv_b1_000001',
+    account: COMMON_ACCOUNT_ID,
+    kind: 'aportacion',
+    amount: 420,
+    date: '2026-11-03',
+    monthKey: '2026-11',
+    contributorUid: memberB.uid,
+    recordedByUid: memberA.uid,
+    note: 'Transferencia de Marta',
+    createdAt: '2026-11-03T10:00:00.000Z',
+  };
+  const movExtraA: AccountMovement = {
+    id: 'amv_a2_000001',
+    account: COMMON_ACCOUNT_ID,
+    kind: 'aportacion',
+    amount: 350,
+    date: '2026-11-05',
+    monthKey: '2026-11',
+    contributorUid: memberA.uid,
+    recordedByUid: memberA.uid,
+    note: 'Resto y colchón',
+    createdAt: '2026-11-05T10:00:00.000Z',
+  };
+  const sugAOver = computeContributionSuggestion({
+    destination: COMMON_ACCOUNT_ID,
+    monthKey: '2026-11',
+    contributorUid: memberA.uid,
+    memberAUid: memberA.uid,
+    memberBUid: memberB.uid,
+    hasPartner: true,
+    commonAccountRadar: radarNov,
+    savingsEvaluation: null,
+    effectiveSplitPctA: 50,
+    accountMovements: [movPartialA, movExtraA, movMartaByAlex],
+    goalMovements: [],
+    isSavingsAccountActive: false,
+  });
+  assert.equal(sugAOver.alreadyContributedByContributor, 650);
+  assert.equal(sugAOver.suggestedAmount, 0); // nunca negativo
+
+  // Sin previsión -> suggestedAmount = null (campo vacío)
+  const sugNoForecast = computeContributionSuggestion({
+    destination: 'ahorro',
+    monthKey: '2026-11',
+    contributorUid: memberA.uid,
+    memberAUid: memberA.uid,
+    memberBUid: memberB.uid,
+    hasPartner: true,
+    commonAccountRadar: null,
+    savingsEvaluation: null,
+    effectiveSplitPctA: 50,
+    accountMovements: [],
+    goalMovements: [],
+    isSavingsAccountActive: true,
+  });
+  assert.equal(sugNoForecast.suggestedAmount, null);
+
+  // 2) Saldo de Cuenta común:
+  //    Saldo inicial 1.000 € el 2026-11-01 con 'included_in_opening' (excluye movimientos del propio día 01)
+  const openingIncluded: AccountOpeningBalance = {
+    amount: 1000,
+    referenceDate: '2026-11-01',
+    sameDayPolicy: 'included_in_opening',
+    configuredBy: memberA.uid,
+    configuredAt: '2026-11-01T08:00:00.000Z',
+  };
+  const txSameDayIncluded = makeTx({
+    id: 'tx_same_day',
+    date: '2026-11-01',
+    monthKey: '2026-11',
+    amount: 800,
+    category: 'alquiler',
+    paidBy: COMMON_ACCOUNT_ID,
+  });
+  const txCommonCharged = makeTx({
+    id: 'tx_super_common',
+    date: '2026-11-06',
+    monthKey: '2026-11',
+    amount: 120,
+    category: 'supermercado',
+    paidBy: COMMON_ACCOUNT_ID,
+  });
+  const txIndividual = makeTx({
+    id: 'tx_individual',
+    date: '2026-11-07',
+    monthKey: '2026-11',
+    amount: 60,
+    category: 'ocio',
+    paidBy: memberA.uid,
+    splitPctA: 50,
+  });
+  const txPrivateCommon = makeTx({
+    id: 'tx_private',
+    date: '2026-11-07',
+    monthKey: '2026-11',
+    amount: 45,
+    category: 'otros',
+    paidBy: COMMON_ACCOUNT_ID,
+    isPrivate: true,
+    createdBy: memberA.uid,
+  });
+  const txSettlement = makeTx({
+    id: 'tx_settlement',
+    date: '2026-11-08',
+    monthKey: '2026-11',
+    amount: 30,
+    category: 'liquidacion',
+    paidBy: COMMON_ACCOUNT_ID,
+    isSettlement: true,
+  });
+  const txFutureBill = makeTx({
+    id: 'tx_future_luz',
+    date: '2026-11-25',
+    monthKey: '2026-11',
+    amount: 95,
+    category: 'luz',
+    paidBy: COMMON_ACCOUNT_ID,
+  });
+
+  const allTxs = [
+    txSameDayIncluded,
+    txCommonCharged,
+    txIndividual,
+    txPrivateCommon,
+    txSettlement,
+    txFutureBill,
+  ];
+  const allMovs = [movPartialA, movExtraA, movMartaByAlex]; // 300 + 350 + 420 = 1.070 €
+
+  const balIncluded = computeCommonAccountBalance({
+    openingBalance: openingIncluded,
+    accountMovements: allMovs,
+    transactions: allTxs,
+    monthKey: '2026-11',
+    todayISO: '2026-11-10',
+    memberAUid: memberA.uid,
+    memberBUid: memberB.uid,
+  });
+  // Saldo = 1.000 + 1.070 (aportaciones) - 120 (supermercado común cargado) = 1.950 €
+  // Excluye: alquiler día 01 (ya incluido en saldo inicial), gasto individual, privado, liquidación y recibo futuro día 25
+  assert.equal(balIncluded.confirmedInflowsTotal, 1070);
+  assert.equal(balIncluded.chargedOutflowsTotal, 120);
+  assert.equal(balIncluded.futureRegisteredOutflows.length, 1);
+  assert.equal(balIncluded.futureRegisteredOutflowsTotal, 95);
+  assert.equal(balIncluded.registeredBalance, 1950);
+
+  // Si la referencia del día 01 NO incluía las operaciones de ese día ('count_after_opening'), sí resta el alquiler de 800 €
+  const balCountSameDay = computeCommonAccountBalance({
+    openingBalance: { ...openingIncluded, sameDayPolicy: 'count_after_opening' },
+    accountMovements: allMovs,
+    transactions: allTxs,
+    monthKey: '2026-11',
+    todayISO: '2026-11-10',
+    memberAUid: memberA.uid,
+    memberBUid: memberB.uid,
+  });
+  assert.equal(balCountSameDay.chargedOutflowsTotal, 920);
+  assert.equal(balCountSameDay.registeredBalance, 1150);
+
+  // Cuando llega el día 25, el recibo futuro pasa a cargado y se descuenta una sola vez
+  const balOnDay25 = computeCommonAccountBalance({
+    openingBalance: openingIncluded,
+    accountMovements: allMovs,
+    transactions: allTxs,
+    monthKey: '2026-11',
+    todayISO: '2026-11-25',
+    memberAUid: memberA.uid,
+    memberBUid: memberB.uid,
+  });
+  assert.equal(balOnDay25.chargedOutflowsTotal, 215);
+  assert.equal(balOnDay25.futureRegisteredOutflows.length, 0);
+  assert.equal(balOnDay25.registeredBalance, 1855);
+
+  // Editar un gasto abierto (120 € -> 145 €) o cambiar pagador a individual refleja el cambio una sola vez
+  const editedTxs = allTxs.map((t) => (t.id === 'tx_super_common' ? { ...t, amount: 145 } : t));
+  const balAfterEdit = computeCommonAccountBalance({
+    openingBalance: openingIncluded,
+    accountMovements: allMovs,
+    transactions: editedTxs,
+    monthKey: '2026-11',
+    todayISO: '2026-11-10',
+    memberAUid: memberA.uid,
+    memberBUid: memberB.uid,
+  });
+  assert.equal(balAfterEdit.registeredBalance, 1925);
+
+  const changedPayerTxs = allTxs.map((t) =>
+    t.id === 'tx_super_common' ? { ...t, paidBy: memberA.uid } : t
+  );
+  const balAfterPayerChange = computeCommonAccountBalance({
+    openingBalance: openingIncluded,
+    accountMovements: allMovs,
+    transactions: changedPayerTxs,
+    monthKey: '2026-11',
+    todayISO: '2026-11-10',
+    memberAUid: memberA.uid,
+    memberBUid: memberB.uid,
+  });
+  assert.equal(balAfterPayerChange.chargedOutflowsTotal, 0);
+  assert.equal(balAfterPayerChange.registeredBalance, 2070);
+
+  // 3) Registrar aportaciones NO modifica presupuestos, saldos entre miembros ni estadísticas de gasto
+  const budgetNov: MonthlyBudget = {
+    monthKey: '2026-11',
+    limits: { supermercado: 400, ocio: 150 },
+    updatedAt: '',
+  };
+  const budgetBefore = computeBudgetProgress(allTxs, budgetNov);
+  const coupleBefore = calculateCoupleBalance(allTxs, memberA, memberB);
+  const emptySavingsEval = evaluateMonthlySavingsPlan({
+    monthKey: '2026-11',
+    plan: null,
+    goals: [],
+    movements: [],
+    refDateISO: '2026-11-10',
+  });
+  const monthlyContrib = computeMonthlyHouseholdContributions({
+    monthKey: '2026-11',
+    commonAccountRadar: radarNov,
+    savingsEvaluation: emptySavingsEval,
+    goalMovements: [],
+    accountMovements: allMovs,
+    isSavingsAccountActive: false,
+    effectiveSplitPctA: 50,
+    memberAUid: memberA.uid,
+    memberBUid: memberB.uid,
+  });
+  assert.equal(monthlyContrib.expenses.contributedTotal, 1070);
+  assert.equal(monthlyContrib.expenses.contributedA, 650);
+  assert.equal(monthlyContrib.expenses.contributedB, 420);
+  assert.deepEqual(computeBudgetProgress(allTxs, budgetNov), budgetBefore);
+  assert.deepEqual(calculateCoupleBalance(allTxs, memberA, memberB), coupleBefore);
+});
+
+test('88. Cuenta de ahorro única — reparto por prioridad (1.500 € -> 1.000/1.000 y 500/2.000), sobrante sin asignar, retirada sin doble cómputo, reordenación y vista previa de transición', () => {
+  const colchon: SavingsGoal = {
+    id: 'g_colchon',
+    name: 'Colchón',
+    icon: 'shield',
+    color: '#0E5A64',
+    targetAmount: 1000,
+    targetDate: '',
+    type: 'emergencia',
+    archived: false,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const ahorroComun: SavingsGoal = {
+    id: 'g_comun',
+    name: 'Ahorro común',
+    icon: 'piggy-bank',
+    color: '#15803D',
+    targetAmount: 2000,
+    targetDate: '',
+    type: 'custom',
+    archived: false,
+    createdAt: '2026-01-02T00:00:00.000Z',
+    updatedAt: '2026-01-02T00:00:00.000Z',
+  };
+  const planHabitual: HabitualSavingsPlan = {
+    monthlyAmount: 400,
+    priorityGoalIds: ['g_colchon', 'g_comun'],
+    updatedAt: '2026-11-01T00:00:00.000Z',
+    updatedBy: memberA.uid,
+  };
+
+  // 1) Ejemplo exacto: 1.500 € en cuenta -> Colchón 1.000/1.000 €, Ahorro común 500/2.000 €, saldo total = 1.500 €
+  const openingSavings: AccountOpeningBalance = {
+    amount: 1500,
+    referenceDate: '2026-11-01',
+    sameDayPolicy: 'included_in_opening',
+    configuredBy: memberA.uid,
+    configuredAt: '2026-11-01T09:00:00.000Z',
+  };
+  const state1500 = computeSavingsAccountState({
+    openingBalance: openingSavings,
+    accountMovements: [],
+    goals: [ahorroComun, colchon],
+    goalMovements: [],
+    habitualPlan: planHabitual,
+    monthKey: '2026-11',
+    todayISO: '2026-11-10',
+    memberAUid: memberA.uid,
+    memberBUid: memberB.uid,
+  });
+  assert.equal(state1500.isConfigured, true);
+  assert.equal(state1500.registeredBalance, 1500);
+  assert.equal(state1500.goalAllocations.length, 2);
+  assert.equal(state1500.goalAllocations[0].goal.id, 'g_colchon');
+  assert.equal(state1500.goalAllocations[0].allocatedAmount, 1000);
+  assert.equal(state1500.goalAllocations[0].isCompleted, true);
+  assert.equal(state1500.goalAllocations[1].goal.id, 'g_comun');
+  assert.equal(state1500.goalAllocations[1].allocatedAmount, 500);
+  assert.equal(state1500.goalAllocations[1].isCompleted, false);
+  assert.equal(state1500.unassignedSavings, 0);
+
+  // 2) Aportación de ahorro (+2.000 € -> 3.500 €) cubre ambas metas y deja 500 € en «Ahorro sin asignar»
+  //    y NO descuenta nada de Cuenta común
+  const movSaveAdd: AccountMovement = {
+    id: 'amv_sav_000001',
+    account: 'ahorro',
+    kind: 'aportacion',
+    amount: 2000,
+    date: '2026-11-05',
+    monthKey: '2026-11',
+    contributorUid: memberA.uid,
+    recordedByUid: memberA.uid,
+    note: 'Ahorro extra',
+    createdAt: '2026-11-05T10:00:00.000Z',
+  };
+  const stateWithOverflow = computeSavingsAccountState({
+    openingBalance: openingSavings,
+    accountMovements: [movSaveAdd],
+    goals: [colchon, ahorroComun],
+    goalMovements: [],
+    habitualPlan: planHabitual,
+    monthKey: '2026-11',
+    todayISO: '2026-11-10',
+    memberAUid: memberA.uid,
+    memberBUid: memberB.uid,
+  });
+  assert.equal(stateWithOverflow.registeredBalance, 3500);
+  assert.equal(stateWithOverflow.goalAllocations[0].allocatedAmount, 1000);
+  assert.equal(stateWithOverflow.goalAllocations[1].allocatedAmount, 2000);
+  assert.equal(stateWithOverflow.unassignedSavings, 500);
+
+  const commonCheck = computeCommonAccountBalance({
+    openingBalance: {
+      amount: 800,
+      referenceDate: '2026-11-01',
+      sameDayPolicy: 'included_in_opening',
+      configuredBy: memberA.uid,
+      configuredAt: '2026-11-01T08:00:00.000Z',
+    },
+    accountMovements: [movSaveAdd],
+    transactions: [],
+    monthKey: '2026-11',
+    todayISO: '2026-11-10',
+    memberAUid: memberA.uid,
+    memberBUid: memberB.uid,
+  });
+  assert.equal(commonCheck.registeredBalance, 800); // intacta
+
+  // 3) Retirada real posterior (-2.300 € desde 3.500 € -> 1.200 €): reduce saldo y recalcula sin doble cómputo
+  const movSaveWithdraw: AccountMovement = {
+    id: 'amv_sav_000002',
+    account: 'ahorro',
+    kind: 'retirada',
+    amount: 2300,
+    date: '2026-11-12',
+    monthKey: '2026-11',
+    contributorUid: memberB.uid,
+    recordedByUid: memberA.uid,
+    note: 'Reparación coche',
+    createdAt: '2026-11-12T11:00:00.000Z',
+  };
+  const stateAfterWithdraw = computeSavingsAccountState({
+    openingBalance: openingSavings,
+    accountMovements: [movSaveAdd, movSaveWithdraw],
+    goals: [colchon, ahorroComun],
+    goalMovements: [],
+    habitualPlan: planHabitual,
+    monthKey: '2026-11',
+    todayISO: '2026-11-15',
+    memberAUid: memberA.uid,
+    memberBUid: memberB.uid,
+  });
+  assert.equal(stateAfterWithdraw.registeredBalance, 1200);
+  assert.equal(stateAfterWithdraw.confirmedInflowsTotal, 2000);
+  assert.equal(stateAfterWithdraw.confirmedWithdrawalsTotal, 2300);
+  assert.equal(stateAfterWithdraw.goalAllocations[0].allocatedAmount, 1000);
+  assert.equal(stateAfterWithdraw.goalAllocations[1].allocatedAmount, 200);
+  assert.equal(stateAfterWithdraw.unassignedSavings, 0);
+
+  // 4) Cambiar prioridad redistribuye la vista actual sin cambiar el saldo ni los movimientos históricos
+  const stateReordered = computeSavingsAccountState({
+    openingBalance: openingSavings,
+    accountMovements: [movSaveAdd, movSaveWithdraw],
+    goals: [colchon, ahorroComun],
+    goalMovements: [],
+    habitualPlan: { ...planHabitual, priorityGoalIds: ['g_comun', 'g_colchon'] },
+    monthKey: '2026-11',
+    todayISO: '2026-11-15',
+    memberAUid: memberA.uid,
+    memberBUid: memberB.uid,
+  });
+  assert.equal(stateReordered.registeredBalance, 1200);
+  assert.equal(stateReordered.goalAllocations[0].goal.id, 'g_comun');
+  assert.equal(stateReordered.goalAllocations[0].allocatedAmount, 1200);
+  assert.equal(stateReordered.goalAllocations[1].goal.id, 'g_colchon');
+  assert.equal(stateReordered.goalAllocations[1].allocatedAmount, 0);
+
+  // 5) Vista previa de transición con histórico previo de metas (no suma automáticamente goalMovements al saldo inicial)
+  const legacyGoalMovements: GoalMovement[] = [
+    {
+      id: 'gm_1',
+      goalId: 'g_colchon',
+      amount: 900,
+      by: memberA.uid,
+      date: '2026-09-10',
+      note: 'Histórico 1',
+      createdAt: '2026-09-10T10:00:00.000Z',
+    },
+    {
+      id: 'gm_2',
+      goalId: 'g_comun',
+      amount: 300,
+      by: memberB.uid,
+      date: '2026-10-10',
+      note: 'Histórico 2',
+      createdAt: '2026-10-10T10:00:00.000Z',
+    },
+  ];
+  const preview = computeSavingsAccountTransitionPreview({
+    candidateOpening: {
+      amount: 1500,
+      referenceDate: '2026-11-01',
+      sameDayPolicy: 'included_in_opening',
+    },
+    goals: [colchon, ahorroComun],
+    goalMovements: legacyGoalMovements,
+    accountMovements: [],
+    habitualPlan: planHabitual,
+    todayISO: '2026-11-10',
+  });
+  assert.equal(preview.legacyActiveGoalsTotal, 1200);
+  assert.equal(preview.differenceVsLegacy, 300); // 1.500 - 1.200
+  assert.equal(preview.hasDiscrepancy, true);
+  assert.ok(preview.discrepancyExplanation && preview.discrepancyExplanation.includes('no sumará'));
+  assert.equal(preview.goalAllocations[0].allocatedAmount, 1000);
+  assert.equal(preview.goalAllocations[1].allocatedAmount, 500);
+
+  // Reparto directo con allocateSavingsBalanceByPriority soporta saldo cero sin valores negativos por meta
+  const zeroAlloc = allocateSavingsBalanceByPriority({
+    availableBalance: 0,
+    goals: [colchon, ahorroComun],
+    habitualPlan: planHabitual,
+  });
+  assert.equal(zeroAlloc.goalAllocations[0].allocatedAmount, 0);
+  assert.equal(zeroAlloc.unassignedSavings, 0);
+});
+
+test('89. Repositorio Demo, idempotencia de aportaciones, protección de meses cerrados y compatibilidad de backups antiguos y nuevos', async () => {
+  const repo = new DemoHouseholdRepository();
+  const hid = 'demo_hogar_santsadurni';
+  const actor = { uid: 'demo_alex', displayName: 'Alex', photoURL: '' };
+
+  let liveMovements: AccountMovement[] = [];
+  const unsubMov = repo.subscribeAccountMovements(hid, (list) => {
+    liveMovements = list;
+  });
+
+  // Guardar referencias iniciales en ambas cuentas
+  await repo.saveCommonAccountOpeningBalance(
+    hid,
+    {
+      amount: 600,
+      referenceDate: '2026-11-01',
+      sameDayPolicy: 'included_in_opening',
+    },
+    actor
+  );
+  await repo.saveSavingsAccountOpeningBalance(
+    hid,
+    {
+      amount: 1500,
+      referenceDate: '2026-11-01',
+      sameDayPolicy: 'included_in_opening',
+    },
+    actor
+  );
+
+  // Idempotencia ante doble toque / reintento con el mismo movementId
+  const movId = generateAccountMovementId();
+  assert.equal(isValidAccountMovementId(movId), true);
+  await repo.addAccountMovement(
+    hid,
+    {
+      id: movId,
+      account: COMMON_ACCOUNT_ID,
+      kind: 'aportacion',
+      amount: 250,
+      date: '2026-11-10',
+      contributorUid: 'demo_marta',
+      note: 'Aporte doble toque',
+    },
+    actor
+  );
+  await repo.addAccountMovement(
+    hid,
+    {
+      id: movId,
+      account: COMMON_ACCOUNT_ID,
+      kind: 'aportacion',
+      amount: 250,
+      date: '2026-11-10',
+      contributorUid: 'demo_marta',
+      note: 'Aporte doble toque',
+    },
+    actor
+  );
+  assert.equal(liveMovements.filter((m) => m.id === movId).length, 1);
+  assert.equal(liveMovements.find((m) => m.id === movId)?.contributorUid, 'demo_marta');
+  assert.equal(liveMovements.find((m) => m.id === movId)?.recordedByUid, actor.uid);
+
+  // Protección de mes cerrado: cerrar 2026-11 impide crear o borrar movimientos en 2026-11
+  await repo.closeMonth(
+    hid,
+    {
+      monthKey: '2026-11',
+      totalSpent: 100,
+      paidA: 50,
+      paidB: 50,
+      paidComun: 0,
+      shareA: 50,
+      shareB: 50,
+      balanceA: 0,
+      settlementText: 'En paz',
+      closedBy: actor.uid,
+    },
+    actor
+  );
+  await assert.rejects(
+    repo.addAccountMovement(
+      hid,
+      {
+        account: 'ahorro',
+        kind: 'aportacion',
+        amount: 100,
+        date: '2026-11-15',
+        contributorUid: actor.uid,
+        note: 'En mes cerrado',
+      },
+      actor
+    ),
+    /cerrado/i
+  );
+  await assert.rejects(repo.deleteAccountMovement(hid, movId, actor), /cerrado/i);
+
+  // Exportar backup conserva referencias y movimientos; reimportar en un repo nuevo (con mes cerrado incluido) restaura todo
+  const exported = await repo.exportBackup(hid, actor.uid);
+  assert.equal(exported.commonAccountOpeningBalance?.amount, 600);
+  assert.equal(exported.savingsAccountOpeningBalance?.amount, 1500);
+  assert.equal(exported.accountMovements?.length, 1);
+
+  const validatedNew = validateAndMigrateBackup(JSON.parse(JSON.stringify(exported)));
+  assert.equal(validatedNew.commonAccountOpeningBalance?.amount, 600);
+  assert.equal(validatedNew.savingsAccountOpeningBalance?.amount, 1500);
+  assert.equal(validatedNew.accountMovements?.length, 1);
+
+  const repoRestored = new DemoHouseholdRepository();
+  let restoredMovs: AccountMovement[] = [];
+  const unsubRest = repoRestored.subscribeAccountMovements(hid, (l) => {
+    restoredMovs = l;
+  });
+  await repoRestored.importBackup(hid, validatedNew, actor);
+  assert.equal(restoredMovs.length, 1);
+  assert.equal(restoredMovs[0].id, movId);
+
+  // Compatibilidad con backups antiguos (sin campos de saldos ni accountMovements)
+  const legacyObj = JSON.parse(JSON.stringify(exported));
+  delete legacyObj.commonAccountOpeningBalance;
+  delete legacyObj.savingsAccountOpeningBalance;
+  delete legacyObj.accountMovements;
+  const validatedLegacy = validateAndMigrateBackup(legacyObj);
+  assert.equal(validatedLegacy.commonAccountOpeningBalance, undefined);
+  assert.equal(validatedLegacy.savingsAccountOpeningBalance, undefined);
+  assert.equal(validatedLegacy.accountMovements, undefined);
+
+  unsubMov();
+  unsubRest();
+});
+
+test('90. Aportación de la otra persona y de «Otros» en Cuenta común: saldo, seguimiento separado y sugerencias', () => {
+  const monthKey = '2026-11';
+  const todayISO = '2026-11-15';
+  const radar = computeCommonAccountRadar(
+    monthKey,
+    [],
+    [
+      {
+        id: 'rec_rent',
+        concept: 'Alquiler',
+        category: 'alquiler',
+        amount: 1000,
+        frequency: 'mensual',
+        dayOfMonth: 5,
+        paidByDefault: COMMON_ACCOUNT_ID,
+        splitOverride: null,
+        active: true,
+        startMonth: '2026-01',
+        skippedMonths: [],
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    ],
+    50,
+    { todayISO, manualBalance: null }
+  );
+
+  const openingBalance: AccountOpeningBalance = {
+    amount: 500,
+    referenceDate: '2026-11-01',
+    sameDayPolicy: 'included_in_opening',
+    configuredBy: 'uidA',
+    configuredAt: '2026-11-01T10:00:00Z',
+  };
+
+  // 1) Aportación de 200 € de la otra persona registrada por uidA + ingreso de 100 € de «Otros»
+  const partnerMov: AccountMovement = {
+    id: 'accmov_partner_200',
+    account: COMMON_ACCOUNT_ID,
+    kind: 'aportacion',
+    amount: 200,
+    date: '2026-11-05',
+    monthKey,
+    contributorOrigin: 'member',
+    contributorUid: 'uidB',
+    recordedByUid: 'uidA',
+    note: 'Transferencia de pareja',
+    createdAt: '2026-11-05T10:00:00Z',
+  };
+  const otherMov: AccountMovement = {
+    id: 'accmov_other_100',
+    account: COMMON_ACCOUNT_ID,
+    kind: 'aportacion',
+    amount: 100,
+    date: '2026-11-06',
+    monthKey,
+    contributorOrigin: 'other',
+    contributorUid: '',
+    recordedByUid: 'uidA',
+    note: 'Regalo familiar',
+    createdAt: '2026-11-06T10:00:00Z',
+  };
+
+  assert.equal(resolveAccountMovementOrigin(partnerMov), 'member');
+  assert.equal(resolveAccountMovementOrigin(otherMov), 'other');
+
+  const commonState = computeCommonAccountBalance({
+    openingBalance,
+    transactions: [],
+    accountMovements: [partnerMov, otherMov],
+    monthKey,
+    todayISO,
+    memberAUid: 'uidA',
+    memberBUid: 'uidB',
+  });
+
+  // Saldo: 500 + 200 + 100 = 800 €
+  assert.equal(commonState.registeredBalance, 800);
+  assert.equal(commonState.confirmedInflowsTotal, 300);
+  // Seguimiento personal: uidA = 0, uidB = 200, Otros = 100 (separado!)
+  assert.equal(commonState.monthlyContributedA, 0);
+  assert.equal(commonState.monthlyContributedB, 200);
+  assert.equal(commonState.monthlyContributedTotal, 200);
+  assert.equal(commonState.monthlyOtherInflowsTotal, 100);
+
+  // Resumen mensual de aportaciones mantiene pendientes intactos ante «Otros»
+  const emptySavingsEval = evaluateMonthlySavingsPlan({
+    monthKey,
+    plan: null,
+    goals: [],
+    movements: [],
+    refDateISO: todayISO,
+  });
+  const monthlySummary = computeMonthlyHouseholdContributions({
+    monthKey,
+    commonAccountRadar: radar,
+    savingsEvaluation: emptySavingsEval,
+    goalMovements: [],
+    accountMovements: [partnerMov, otherMov],
+    isSavingsAccountActive: false,
+    effectiveSplitPctA: 50,
+    memberAUid: 'uidA',
+    memberBUid: 'uidB',
+  });
+  assert.equal(monthlySummary.expenses.shareA, 500);
+  assert.equal(monthlySummary.expenses.shareB, 500);
+  assert.equal(monthlySummary.expenses.contributedA, 0);
+  assert.equal(monthlySummary.expenses.contributedB, 200);
+  assert.equal(monthlySummary.expenses.pendingA, 500);
+  assert.equal(monthlySummary.expenses.pendingB, 300);
+  assert.equal(monthlySummary.expenses.otherInflowsTotal, 100);
+
+  // Sugerencia para uidB descuenta sus 200 € pero NO los 100 € de Otros
+  const sugB = computeContributionSuggestion({
+    destination: COMMON_ACCOUNT_ID,
+    contributorUid: 'uidB',
+    contributorOrigin: 'member',
+    monthKey,
+    commonAccountRadar: radar,
+    savingsEvaluation: null,
+    effectiveSplitPctA: 50,
+    accountMovements: [partnerMov, otherMov],
+    goalMovements: [],
+    isSavingsAccountActive: false,
+    memberAUid: 'uidA',
+    memberBUid: 'uidB',
+    hasPartner: true,
+  });
+  assert.equal(sugB.plannedForContributor, 500);
+  assert.equal(sugB.alreadyContributedByContributor, 200);
+  assert.equal(sugB.suggestedAmount, 300);
+
+  // Sugerencia para uidA sigue siendo 500 € completos
+  const sugA = computeContributionSuggestion({
+    destination: COMMON_ACCOUNT_ID,
+    contributorUid: 'uidA',
+    contributorOrigin: 'member',
+    monthKey,
+    commonAccountRadar: radar,
+    savingsEvaluation: null,
+    effectiveSplitPctA: 50,
+    accountMovements: [partnerMov, otherMov],
+    goalMovements: [],
+    isSavingsAccountActive: false,
+    memberAUid: 'uidA',
+    memberBUid: 'uidB',
+    hasPartner: true,
+  });
+  assert.equal(sugA.alreadyContributedByContributor, 0);
+  assert.equal(sugA.suggestedAmount, 500);
+
+  // Sugerencia para «Otros» deja el importe vacío (null)
+  const sugOther = computeContributionSuggestion({
+    destination: COMMON_ACCOUNT_ID,
+    contributorUid: '',
+    contributorOrigin: 'other',
+    monthKey,
+    commonAccountRadar: radar,
+    savingsEvaluation: null,
+    effectiveSplitPctA: 50,
+    accountMovements: [partnerMov, otherMov],
+    goalMovements: [],
+    isSavingsAccountActive: false,
+    memberAUid: 'uidA',
+    memberBUid: 'uidB',
+    hasPartner: true,
+  });
+  assert.equal(sugOther.suggestedAmount, null);
+  assert.equal(sugOther.hasForecast, false);
+});
+
+test('91. Ingreso de «Otros» en Cuenta de ahorro: solo sube esa cuenta y actualiza metas sin duplicar movimientos', () => {
+  const monthKey = '2026-11';
+  const todayISO = '2026-11-15';
+  const goals: SavingsGoal[] = [
+    {
+      id: 'goal_colchon',
+      name: 'Colchón',
+      icon: 'shield',
+      color: '#0E5A64',
+      targetAmount: 1000,
+      targetDate: '',
+      type: 'emergencia',
+      archived: false,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'goal_viaje',
+      name: 'Viaje',
+      icon: 'plane',
+      color: '#15803D',
+      targetAmount: 500,
+      targetDate: '',
+      type: 'custom',
+      archived: false,
+      createdAt: '2026-01-02T00:00:00Z',
+      updatedAt: '2026-01-02T00:00:00Z',
+    },
+  ];
+
+  const commonOpening: AccountOpeningBalance = {
+    amount: 600,
+    referenceDate: '2026-11-01',
+    sameDayPolicy: 'included_in_opening',
+    configuredBy: 'uidA',
+    configuredAt: '2026-11-01T00:00:00Z',
+  };
+  const savingsOpening: AccountOpeningBalance = {
+    amount: 950,
+    referenceDate: '2026-11-01',
+    sameDayPolicy: 'included_in_opening',
+    configuredBy: 'uidA',
+    configuredAt: '2026-11-01T00:00:00Z',
+  };
+
+  const otherSavingsMov: AccountMovement = {
+    id: 'accmov_other_sav_100',
+    account: 'ahorro',
+    kind: 'aportacion',
+    amount: 100,
+    date: '2026-11-08',
+    monthKey,
+    contributorOrigin: 'other',
+    contributorUid: '',
+    recordedByUid: 'uidA',
+    note: 'Devolución fianza',
+    createdAt: '2026-11-08T10:00:00Z',
+  };
+
+  const commonState = computeCommonAccountBalance({
+    openingBalance: commonOpening,
+    transactions: [],
+    accountMovements: [otherSavingsMov],
+    monthKey,
+    todayISO,
+    memberAUid: 'uidA',
+    memberBUid: 'uidB',
+  });
+  // Cuenta común no cambia
+  assert.equal(commonState.registeredBalance, 600);
+  assert.equal(commonState.monthlyOtherInflowsTotal, 0);
+
+  const savingsState = computeSavingsAccountState({
+    openingBalance: savingsOpening,
+    accountMovements: [otherSavingsMov],
+    goals,
+    goalMovements: [],
+    habitualPlan: null,
+    monthKey,
+    todayISO,
+    memberAUid: 'uidA',
+    memberBUid: 'uidB',
+  });
+  // Saldo único sube 950 -> 1050 €, cubre Colchón (1000 €) y asigna 50 € a Viaje sin crear movimientos extra
+  assert.equal(savingsState.registeredBalance, 1050);
+  assert.equal(savingsState.monthlyContributedA, 0);
+  assert.equal(savingsState.monthlyContributedB, 0);
+  assert.equal(savingsState.monthlyContributedTotal, 0);
+  assert.equal(savingsState.monthlyOtherInflowsTotal, 100);
+  assert.equal(savingsState.movementsSinceReference.length, 1);
+  assert.equal(savingsState.goalAllocations.find((g) => g.goal.id === 'goal_colchon')?.allocatedAmount, 1000);
+  assert.equal(savingsState.goalAllocations.find((g) => g.goal.id === 'goal_viaje')?.allocatedAmount, 50);
+});
+
+test('92. Recibos programados en Cuenta común: no descuentan hasta «Confirmar cargo», idempotencia y protección de mes cerrado', async () => {
+  const repo = new DemoHouseholdRepository();
+  const hid = 'demo_hogar_santsadurni';
+  const actor = { uid: 'demo_alex', displayName: 'Alex', photoURL: '' };
+  const monthKey = '2026-12';
+  const todayISO = '2026-12-20';
+
+  await repo.saveCommonAccountOpeningBalance(
+    hid,
+    {
+      amount: 1000,
+      referenceDate: '2026-12-01',
+      sameDayPolicy: 'included_in_opening',
+    },
+    actor
+  );
+
+  // Crear un gasto normal ya pagado desde Cuenta común (sin chargeConfirmed -> histórico/directo, descuenta de inmediato)
+  const normalTxId = await repo.upsertTransaction(
+    hid,
+    {
+      date: '2026-12-04',
+      monthKey,
+      concept: 'Compra supermercado',
+      category: 'supermercado',
+      amount: 80,
+      paidBy: COMMON_ACCOUNT_ID,
+      recurringId: null,
+      splitPctA: 50,
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: false,
+      createdBy: actor.uid,
+      notes: '',
+    },
+    actor
+  );
+
+  // Generar un recibo programado de Cuenta común con fecha vencida (día 10 <= 20)
+  const generatedCount = await repo.generateMonthTransactions(
+    hid,
+    monthKey,
+    [
+      {
+        id: 'rec_luz_dec',
+        concept: 'Recibo Luz',
+        category: 'suministros',
+        amount: 120,
+        frequency: 'mensual',
+        dayOfMonth: 10,
+        paidByDefault: COMMON_ACCOUNT_ID,
+        splitOverride: null,
+        active: true,
+        startMonth: '2026-01',
+        skippedMonths: [],
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    ],
+    50,
+    actor
+  );
+  assert.equal(generatedCount, 1);
+
+  let txs: Transaction[] = [];
+  const unsubTxs = repo.subscribeTransactionsByMonth(hid, actor.uid, monthKey, (list) => {
+    txs = list;
+  });
+
+  const normalTx = txs.find((t) => t.id === normalTxId)!;
+  const recurringTx = txs.find((t) => t.recurringId === 'rec_luz_dec')!;
+  assert.ok(normalTx);
+  assert.ok(recurringTx);
+  assert.equal(normalTx.chargeConfirmed, undefined);
+  assert.equal(isTransactionPendingChargeConfirmation(normalTx), false);
+  assert.equal(recurringTx.chargeConfirmed, false);
+  assert.equal(isTransactionPendingChargeConfirmation(recurringTx), true);
+
+  const decOpening: AccountOpeningBalance = {
+    amount: 1000,
+    referenceDate: '2026-12-01',
+    sameDayPolicy: 'included_in_opening',
+    configuredBy: actor.uid,
+    configuredAt: '2026-12-01T00:00:00Z',
+  };
+
+  // Antes de confirmar el recibo programado: solo descuenta la compra (1000 - 80 = 920 €), NO los 120 € del recibo
+  const beforeConfirm = computeCommonAccountBalance({
+    openingBalance: decOpening,
+    transactions: txs,
+    accountMovements: [],
+    monthKey,
+    todayISO,
+    memberAUid: 'demo_alex',
+    memberBUid: 'demo_marta',
+  });
+  assert.equal(beforeConfirm.registeredBalance, 920);
+  assert.equal(beforeConfirm.chargedOutflowsTotal, 80);
+  assert.equal(beforeConfirm.unconfirmedRecurringOutflows.length, 1);
+  assert.equal(beforeConfirm.dueUnconfirmedRecurringOutflows.length, 1);
+  assert.equal(beforeConfirm.unconfirmedRecurringOutflowsTotal, 120);
+
+  // Confirmar cargo por primera vez: alreadyConfirmed=false, marca chargeConfirmed=true sin crear otro gasto
+  const txCountBefore = txs.length;
+  const firstConfirm = await repo.confirmTransactionCharge(hid, recurringTx.id, actor);
+  assert.equal(firstConfirm.alreadyConfirmed, false);
+  assert.equal(txs.length, txCountBefore);
+  assert.equal(txs.find((t) => t.id === recurringTx.id)?.chargeConfirmed, true);
+
+  // Confirmar cargo por segunda vez (idempotencia): alreadyConfirmed=true y NO duplica ni vuelve a descontar
+  const secondConfirm = await repo.confirmTransactionCharge(hid, recurringTx.id, actor);
+  assert.equal(secondConfirm.alreadyConfirmed, true);
+  assert.equal(txs.length, txCountBefore);
+
+  const afterConfirm = computeCommonAccountBalance({
+    openingBalance: decOpening,
+    transactions: txs,
+    accountMovements: [],
+    monthKey,
+    todayISO,
+    memberAUid: 'demo_alex',
+    memberBUid: 'demo_marta',
+  });
+  assert.equal(afterConfirm.registeredBalance, 800);
+  assert.equal(afterConfirm.chargedOutflowsTotal, 200);
+  assert.equal(afterConfirm.unconfirmedRecurringOutflows.length, 0);
+
+  // Protección de mes cerrado: otro recibo sin confirmar no puede confirmarse si el mes está cerrado
+  await repo.generateMonthTransactions(
+    hid,
+    monthKey,
+    [
+      {
+        id: 'rec_gas_dec',
+        concept: 'Recibo Gas',
+        category: 'suministros',
+        amount: 60,
+        frequency: 'mensual',
+        dayOfMonth: 15,
+        paidByDefault: COMMON_ACCOUNT_ID,
+        splitOverride: null,
+        active: true,
+        startMonth: '2026-01',
+        skippedMonths: [],
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    ],
+    50,
+    actor
+  );
+  const gasTx = txs.find((t) => t.recurringId === 'rec_gas_dec')!;
+  await repo.closeMonth(
+    hid,
+    {
+      monthKey,
+      totalSpent: 200,
+      paidA: 0,
+      paidB: 0,
+      paidComun: 200,
+      shareA: 100,
+      shareB: 100,
+      balanceA: 0,
+      settlementText: 'En paz',
+      closedBy: actor.uid,
+    },
+    actor
+  );
+  await assert.rejects(repo.confirmTransactionCharge(hid, gasTx.id, actor), /cerrado/i);
+
+  unsubTxs();
+});
+
+test('93. Comprobar saldo en ambas cuentas (coincide, más/menos, mismo día, sin saldo inicial, fecha anterior) y backup compatible', () => {
+  const opening: AccountOpeningBalance = {
+    amount: 500,
+    referenceDate: '2026-11-01',
+    sameDayPolicy: 'included_in_opening',
+    configuredBy: 'uidA',
+    configuredAt: '2026-11-01T00:00:00Z',
+  };
+
+  const movements: AccountMovement[] = [
+    {
+      id: 'accmov_in_1',
+      account: COMMON_ACCOUNT_ID,
+      kind: 'aportacion',
+      amount: 300,
+      date: '2026-11-05',
+      monthKey: '2026-11',
+      contributorOrigin: 'member',
+      contributorUid: 'uidA',
+      recordedByUid: 'uidA',
+      note: '',
+      createdAt: '2026-11-05T10:00:00Z',
+    },
+    {
+      id: 'accmov_in_same_day',
+      account: COMMON_ACCOUNT_ID,
+      kind: 'aportacion',
+      amount: 100,
+      date: '2026-11-10',
+      monthKey: '2026-11',
+      contributorOrigin: 'other',
+      contributorUid: '',
+      recordedByUid: 'uidA',
+      note: 'Regalo familiar',
+      createdAt: '2026-11-10T10:00:00Z',
+    },
+    {
+      id: 'accmov_sav_1',
+      account: 'ahorro',
+      kind: 'aportacion',
+      amount: 200,
+      date: '2026-11-10',
+      monthKey: '2026-11',
+      contributorOrigin: 'other',
+      contributorUid: '',
+      recordedByUid: 'uidA',
+      note: 'Ingreso ahorro',
+      createdAt: '2026-11-10T10:00:00Z',
+    },
+  ];
+  const txs: Transaction[] = [
+    makeTx({
+      id: 'tx_out_1',
+      date: '2026-11-08',
+      monthKey: '2026-11',
+      amount: 50,
+      paidBy: COMMON_ACCOUNT_ID,
+    }),
+    makeTx({
+      id: 'tx_out_same_day',
+      date: '2026-11-10',
+      monthKey: '2026-11',
+      amount: 40,
+      paidBy: COMMON_ACCOUNT_ID,
+    }),
+    makeTx({
+      id: 'tx_rec_unconfirmed',
+      date: '2026-11-09',
+      monthKey: '2026-11',
+      amount: 90,
+      paidBy: COMMON_ACCOUNT_ID,
+      recurringId: 'rec_1',
+      chargeConfirmed: false,
+    }),
+  ];
+
+  // 1) Sin saldo de partida: no sustituye por 0 €
+  const noOpening = computeAccountBalanceCheck({
+    account: COMMON_ACCOUNT_ID,
+    openingBalance: null,
+    bankBalance: 0,
+    referenceDate: '2026-11-10',
+    sameDayMode: 'include_same_day',
+    transactions: txs,
+    accountMovements: movements,
+  });
+  assert.equal(noOpening.status, 'no_opening_balance');
+  assert.equal(noOpening.nidoBalance, null);
+
+  // 2) Fecha anterior a la referencia inicial
+  const beforeOpening = computeAccountBalanceCheck({
+    account: COMMON_ACCOUNT_ID,
+    openingBalance: opening,
+    bankBalance: 500,
+    referenceDate: '2026-10-31',
+    sameDayMode: 'include_same_day',
+    transactions: txs,
+    accountMovements: movements,
+  });
+  assert.equal(beforeOpening.status, 'before_opening');
+
+  // 3) Incluyendo el día 10: 500 + 300 + 100 - 50 - 40 = 810 € (el recibo sin confirmar de 90 € NO se resta)
+  const matchInclude = computeAccountBalanceCheck({
+    account: COMMON_ACCOUNT_ID,
+    openingBalance: opening,
+    bankBalance: 810,
+    referenceDate: '2026-11-10',
+    sameDayMode: 'include_same_day',
+    transactions: txs,
+    accountMovements: movements,
+  });
+  assert.equal(matchInclude.status, 'match');
+  assert.equal(matchInclude.nidoBalance, 810);
+  assert.equal(matchInclude.difference, 0);
+  assert.equal(matchInclude.includedMovementsCount, 4);
+
+  // 4) Excluyendo el día 10: 500 + 300 - 50 = 750 € -> si en banco hay 810 €, hay 60 € más
+  const higherExclude = computeAccountBalanceCheck({
+    account: COMMON_ACCOUNT_ID,
+    openingBalance: opening,
+    bankBalance: 810,
+    referenceDate: '2026-11-10',
+    sameDayMode: 'exclude_same_day',
+    transactions: txs,
+    accountMovements: movements,
+  });
+  assert.equal(higherExclude.status, 'bank_higher');
+  assert.equal(higherExclude.nidoBalance, 750);
+  assert.equal(higherExclude.difference, 60);
+  assert.equal(higherExclude.includedMovementsCount, 2);
+  assert.match(higherExclude.headline, /60,00\s*€ más que en Nido/);
+
+  // 5) Cuenta de ahorro: en banco hay menos que en Nido (500 + 200 = 700 €, banco 650 € -> 50 € menos)
+  const savingsLower = computeAccountBalanceCheck({
+    account: 'ahorro',
+    openingBalance: opening,
+    bankBalance: 650,
+    referenceDate: '2026-11-10',
+    sameDayMode: 'include_same_day',
+    transactions: txs,
+    accountMovements: movements,
+  });
+  assert.equal(savingsLower.status, 'bank_lower');
+  assert.equal(savingsLower.nidoBalance, 700);
+  assert.equal(savingsLower.difference, -50);
+  assert.match(savingsLower.headline, /50,00\s*€ menos que en Nido/);
+
+  // 6) Backup round-trip conserva contributorOrigin='other' y chargeConfirmed=false
+  const validated = validateAndMigrateBackup({
+    schemaVersion: 1,
+    app: 'nido',
+    exportedAt: '2026-11-15T10:00:00Z',
+    householdName: 'Hogar prueba',
+    settings: {
+      splitMode: 'preset',
+      presetA: 50,
+      presetB: 50,
+      incomeA: 0,
+      incomeB: 0,
+      currency: 'EUR',
+    },
+    initialCosts: [],
+    checklist: [],
+    items: [],
+    recurring: [],
+    transactions: [txs[2]],
+    budgets: [],
+    monthClosures: [],
+    goals: [],
+    goalMovements: [],
+    commonAccountOpeningBalance: opening,
+    savingsAccountOpeningBalance: opening,
+    accountMovements: [movements[0], movements[1]],
+  });
+  assert.equal(validated.transactions[0].chargeConfirmed, false);
+  assert.equal(validated.accountMovements?.[1].contributorOrigin, 'other');
+  assert.equal(validated.accountMovements?.[1].contributorUid, '');
+});
+
+test('94. Mis aportaciones del mes: caso de aceptación, reglas mixtas, pareja registra por mí y aislamiento de Otros', () => {
+  // Reglas mixtas en Cuenta común:
+  // - Alquiler 1.000 € por salarios (40% A / 60% B -> 400 € para A, 600 € para B)
+  // - Supermercado presupuesto común 360 € al 50% (180 € para A, 180 € para B)
+  // Total previsto de Cuenta común para A = 400 + 180 = 580 € (B = 780 €)
+  const recurring: RecurringExpense[] = [
+    {
+      id: 'rec_rent',
+      concept: 'Alquiler',
+      category: 'alquiler',
+      amount: 1000,
+      frequency: 'mensual',
+      dayOfMonth: 1,
+      startMonth: '2026-01',
+      splitOverride: null,
+      paidByDefault: COMMON_ACCOUNT_ID,
+      active: true,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+  ];
+  const budget: MonthlyBudget = {
+    monthKey: '2026-12',
+    limits: { supermercado: 360 },
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+  const radar = computeCommonAccountRadar('2026-12', [], recurring, 50, {
+    todayISO: '2026-12-05',
+    budget,
+    plannedCommonCategoryIds: ['supermercado'],
+    settings: {
+      incomeA: 2000,
+      incomeB: 3000,
+    },
+    incomeConfig: {
+      memberA: {
+        mode: 'rapida',
+        quickMonthlyNet: 2000,
+        ordinaryPayAmount: 0,
+        ordinaryPayCount: 12,
+        extraPaychecks: [],
+        otherIncomes: [],
+      },
+      memberB: {
+        mode: 'rapida',
+        quickMonthlyNet: 3000,
+        ordinaryPayAmount: 0,
+        ordinaryPayCount: 12,
+        extraPaychecks: [],
+        otherIncomes: [],
+      },
+      updatedBy: 'uidA',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+    expenseSplitRules: {
+      defaultRule: 'equal',
+      byCategory: { alquiler: 'income' },
+      updatedBy: 'uidA',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+  });
+  assert.equal(radar.monthlyShareA, 580);
+  assert.equal(radar.monthlyShareB, 780);
+
+  // Plan efectivo de ahorro: 240 € al 50% -> 120 € para A, 120 € para B
+  const savingsResolved = resolveEffectiveMonthSavingsPlan({
+    monthKey: '2026-12',
+    savedPlan: null,
+    habitualPlan: {
+      monthlyAmount: 240,
+      priorityGoalIds: [],
+      updatedBy: 'uidA',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+    goals: [],
+    movements: [],
+    refDateISO: '2026-12-05',
+  });
+  const savingsEval = evaluateMonthlySavingsPlan({
+    monthKey: '2026-12',
+    plan: savingsResolved.plan,
+    planSource: savingsResolved.source,
+    goals: [],
+    movements: [],
+    refDateISO: '2026-12-05',
+  });
+  assert.equal(savingsEval.hasPlan, true);
+  assert.equal(savingsEval.targetAmount, 240);
+
+  const movements: AccountMovement[] = [
+    // Mi pareja (uidB) registra 300 € de Cuenta común a mi nombre (uidA) -> cuenta para mí, NO para uidB
+    {
+      id: 'amv_partner_for_me',
+      account: COMMON_ACCOUNT_ID,
+      kind: 'aportacion',
+      amount: 300,
+      date: '2026-12-02',
+      monthKey: '2026-12',
+      contributorOrigin: 'member',
+      contributorUid: 'uidA',
+      recordedByUid: 'uidB',
+      note: 'Aportación común registrada por pareja',
+      createdAt: '2026-12-02T09:00:00Z',
+    },
+    // Ingreso de Otros de 100 € en Cuenta común -> sube el saldo de Cuenta común, pero NO reduce mi pendiente
+    {
+      id: 'amv_other_common',
+      account: COMMON_ACCOUNT_ID,
+      kind: 'aportacion',
+      amount: 100,
+      date: '2026-12-03',
+      monthKey: '2026-12',
+      contributorOrigin: 'other',
+      contributorUid: '',
+      recordedByUid: 'uidA',
+      note: 'Regalo familiar',
+      createdAt: '2026-12-03T10:00:00Z',
+    },
+    // Una retirada en ahorro NO debe contaminar lo aportado
+    {
+      id: 'amv_withdrawal_ahorro',
+      account: 'ahorro',
+      kind: 'retirada',
+      amount: 50,
+      date: '2026-12-04',
+      monthKey: '2026-12',
+      contributorOrigin: 'member',
+      contributorUid: 'uidA',
+      recordedByUid: 'uidA',
+      note: 'Imprevisto',
+      createdAt: '2026-12-04T10:00:00Z',
+    },
+  ];
+
+  // Verificar que los 100 € de Otros SÍ suben el saldo real de Cuenta común (500 + 300 + 100 = 900 €)
+  const commonBalance = computeCommonAccountBalance({
+    openingBalance: {
+      amount: 500,
+      referenceDate: '2026-12-01',
+      sameDayPolicy: 'included_in_opening',
+      configuredBy: 'uidA',
+      configuredAt: '2026-12-01T08:00:00Z',
+    },
+    transactions: [],
+    accountMovements: movements,
+    monthKey: '2026-12',
+    todayISO: '2026-12-05',
+    memberAUid: 'uidA',
+    memberBUid: 'uidB',
+  });
+  assert.equal(commonBalance.registeredBalance, 900);
+  assert.equal(commonBalance.monthlyOtherInflowsTotal, 100);
+
+  // Resumen para uidA (yo) el día 5 del mes:
+  const mySummaryA = computeMyMonthlyContributions({
+    todayISO: '2026-12-05',
+    monthKey: '2026-12',
+    memberUid: 'uidA',
+    memberAUid: 'uidA',
+    memberBUid: 'uidB',
+    hasPartner: true,
+    effectiveSplitPctA: 50,
+    commonAccountRadar: radar,
+    savingsEvaluation: savingsEval,
+    accountMovements: movements,
+  });
+
+  assert.equal(mySummaryA.expenses.hasForecast, true);
+  assert.equal(mySummaryA.expenses.plannedAmount, 580);
+  assert.equal(mySummaryA.expenses.contributedAmount, 300);
+  assert.equal(mySummaryA.expenses.pendingAmount, 280);
+  assert.equal(mySummaryA.expenses.excessAmount, 0);
+  assert.equal(mySummaryA.expenses.status, 'pendiente');
+  assert.match(mySummaryA.expenses.statusLabel, /Te quedan 280,00\s*€/);
+
+  assert.equal(mySummaryA.savings.hasForecast, true);
+  assert.equal(mySummaryA.savings.plannedAmount, 120);
+  assert.equal(mySummaryA.savings.contributedAmount, 0);
+  assert.equal(mySummaryA.savings.pendingAmount, 120);
+  assert.equal(mySummaryA.savings.status, 'pendiente');
+  assert.match(mySummaryA.savings.statusLabel, /Te quedan 120,00\s*€/);
+
+  assert.equal(mySummaryA.isEarlyMonth, true);
+  assert.ok(mySummaryA.earlyMonthNotice);
+  assert.match(mySummaryA.earlyMonthNotice!, /Te quedan 280,00\s*€ para gastos y 120,00\s*€ para ahorro/);
+
+  // Resumen para uidB (pareja): los 300 € que registró a nombre de uidA NO cuentan para uidB
+  const mySummaryB = computeMyMonthlyContributions({
+    todayISO: '2026-12-05',
+    monthKey: '2026-12',
+    memberUid: 'uidB',
+    memberAUid: 'uidA',
+    memberBUid: 'uidB',
+    hasPartner: true,
+    effectiveSplitPctA: 50,
+    commonAccountRadar: radar,
+    savingsEvaluation: savingsEval,
+    accountMovements: movements,
+  });
+  assert.equal(mySummaryB.expenses.contributedAmount, 0);
+  assert.equal(mySummaryB.expenses.pendingAmount, 780);
+  assert.equal(mySummaryB.savings.contributedAmount, 0);
+  assert.equal(mySummaryB.savings.pendingAmount, 120);
+});
+
+test('95. Mis aportaciones del mes: sin previsión, previsión 0 €, exceso, días 1-7 vs día 8, cambio de mes y pendiente de sync', () => {
+  // 1) Sin plan de ahorro, pero con aportación registrada de 50 € -> muestra "Sin previsión" conservando lo aportado
+  const noSavingsResolved = resolveEffectiveMonthSavingsPlan({
+    monthKey: '2026-12',
+    savedPlan: null,
+    habitualPlan: null,
+    goals: [],
+    movements: [],
+    refDateISO: '2026-12-03',
+  });
+  const noSavingsEval = evaluateMonthlySavingsPlan({
+    monthKey: '2026-12',
+    plan: noSavingsResolved.plan,
+    planSource: noSavingsResolved.source,
+    goals: [],
+    movements: [],
+    refDateISO: '2026-12-03',
+  });
+
+  const emptyRadar = computeCommonAccountRadar('2026-12', [], [], 50, {
+    todayISO: '2026-12-03',
+  });
+
+  const noPlanSummary = computeMyMonthlyContributions({
+    todayISO: '2026-12-03',
+    monthKey: '2026-12',
+    memberUid: 'uidA',
+    memberAUid: 'uidA',
+    memberBUid: 'uidB',
+    hasPartner: true,
+    effectiveSplitPctA: 50,
+    commonAccountRadar: emptyRadar,
+    savingsEvaluation: noSavingsEval,
+    accountMovements: [
+      {
+        id: 'amv_save_no_plan',
+        account: 'ahorro',
+        kind: 'aportacion',
+        amount: 50,
+        date: '2026-12-02',
+        monthKey: '2026-12',
+        contributorOrigin: 'member',
+        contributorUid: 'uidA',
+        recordedByUid: 'uidA',
+        note: '',
+        createdAt: '2026-12-02T10:00:00Z',
+      },
+    ],
+  });
+  assert.equal(noPlanSummary.expenses.hasForecast, false);
+  assert.equal(noPlanSummary.expenses.plannedAmount, null);
+  assert.equal(noPlanSummary.expenses.status, 'sin_prevision');
+  assert.equal(noPlanSummary.savings.hasForecast, false);
+  assert.equal(noPlanSummary.savings.plannedAmount, null);
+  assert.equal(noPlanSummary.savings.contributedAmount, 50);
+  assert.equal(noPlanSummary.savings.status, 'sin_prevision');
+  assert.equal(noPlanSummary.savings.statusLabel, 'Sin previsión');
+  assert.equal(noPlanSummary.earlyMonthNotice, null);
+
+  // 2) Previsión explícita de 0 € (plan mensual guardado con targetAmount: 0 y presupuesto común explícito de 0 €)
+  const zeroSavedPlan: MonthlySavingsPlan = {
+    monthKey: '2026-12',
+    targetAmount: 0,
+    allocations: [],
+    updatedBy: 'uidA',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+  const zeroSavingsResolved = resolveEffectiveMonthSavingsPlan({
+    monthKey: '2026-12',
+    savedPlan: zeroSavedPlan,
+    habitualPlan: null,
+    goals: [],
+    movements: [],
+    refDateISO: '2026-12-02',
+  });
+  const zeroSavingsEval = evaluateMonthlySavingsPlan({
+    monthKey: '2026-12',
+    plan: zeroSavingsResolved.plan,
+    planSource: zeroSavingsResolved.source,
+    goals: [],
+    movements: [],
+    refDateISO: '2026-12-02',
+  });
+  const zeroCommonRadar = computeCommonAccountRadar('2026-12', [], [], 50, {
+    todayISO: '2026-12-02',
+    budget: {
+      monthKey: '2026-12',
+      limits: { supermercado: 0 },
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+    plannedCommonCategoryIds: ['supermercado'],
+  });
+
+  const zeroForecastSummary = computeMyMonthlyContributions({
+    todayISO: '2026-12-02',
+    monthKey: '2026-12',
+    memberUid: 'uidA',
+    memberAUid: 'uidA',
+    memberBUid: 'uidB',
+    hasPartner: true,
+    effectiveSplitPctA: 50,
+    commonAccountRadar: zeroCommonRadar,
+    savingsEvaluation: zeroSavingsEval,
+    accountMovements: [],
+  });
+  assert.equal(zeroForecastSummary.expenses.hasForecast, true);
+  assert.equal(zeroForecastSummary.expenses.plannedAmount, 0);
+  assert.equal(zeroForecastSummary.expenses.status, 'completado');
+  assert.equal(zeroForecastSummary.savings.hasForecast, true);
+  assert.equal(zeroForecastSummary.savings.plannedAmount, 0);
+  assert.equal(zeroForecastSummary.savings.status, 'completado');
+  assert.equal(zeroForecastSummary.earlyMonthNotice, null);
+
+  // 3) Exceso sobre lo previsto + aviso solo cuando queda alguna pendiente + límite días 1..7 vs día 8
+  const commonRadar400 = computeCommonAccountRadar(
+    '2026-12',
+    [],
+    [
+      {
+        id: 'rec_common_400',
+        concept: 'Comunidad',
+        category: 'comunidad',
+        amount: 400,
+        frequency: 'mensual',
+        dayOfMonth: 1,
+        startMonth: '2026-01',
+        splitOverride: null,
+        paidByDefault: COMMON_ACCOUNT_ID,
+        active: true,
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    ],
+    50,
+    { todayISO: '2026-12-07' }
+  );
+  const savingsPlan200Resolved = resolveEffectiveMonthSavingsPlan({
+    monthKey: '2026-12',
+    savedPlan: null,
+    habitualPlan: {
+      monthlyAmount: 200,
+      priorityGoalIds: [],
+      updatedBy: 'uidA',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+    goals: [],
+    movements: [],
+    refDateISO: '2026-12-07',
+  });
+  const savingsPlan200Eval = evaluateMonthlySavingsPlan({
+    monthKey: '2026-12',
+    plan: savingsPlan200Resolved.plan,
+    planSource: savingsPlan200Resolved.source,
+    goals: [],
+    movements: [],
+    refDateISO: '2026-12-07',
+  });
+
+  const excessAndSinglePendingMovs: AccountMovement[] = [
+    // Aportación del mes anterior (noviembre): NO debe contar en diciembre
+    {
+      id: 'amv_nov_old',
+      account: 'ahorro',
+      kind: 'aportacion',
+      amount: 100,
+      date: '2026-11-28',
+      monthKey: '2026-11',
+      contributorOrigin: 'member',
+      contributorUid: 'uidA',
+      recordedByUid: 'uidA',
+      note: '',
+      createdAt: '2026-11-28T10:00:00Z',
+    },
+    // Exceso en gastos: 245 € frente a 200 € previstos -> 45 € por encima, pendiente 0 (nunca negativo)
+    {
+      id: 'amv_dec_excess',
+      account: COMMON_ACCOUNT_ID,
+      kind: 'aportacion',
+      amount: 245,
+      date: '2026-12-01',
+      monthKey: '2026-12',
+      contributorOrigin: 'member',
+      contributorUid: 'uidA',
+      recordedByUid: 'uidA',
+      note: '',
+      createdAt: '2026-12-01T10:00:00Z',
+    },
+  ];
+
+  // Día 7: aviso discreto menciona SOLO ahorro (gastos ya está excedido)
+  const day7 = computeMyMonthlyContributions({
+    todayISO: '2026-12-07',
+    monthKey: '2026-12',
+    memberUid: 'uidA',
+    memberAUid: 'uidA',
+    memberBUid: 'uidB',
+    hasPartner: true,
+    effectiveSplitPctA: 50,
+    commonAccountRadar: commonRadar400,
+    savingsEvaluation: savingsPlan200Eval,
+    accountMovements: excessAndSinglePendingMovs,
+  });
+  assert.equal(day7.expenses.status, 'excedido');
+  assert.equal(day7.expenses.pendingAmount, 0);
+  assert.equal(day7.expenses.excessAmount, 45);
+  assert.match(day7.expenses.statusLabel, /Completado · 45,00\s*€ por encima de lo previsto/);
+  assert.equal(day7.savings.contributedAmount, 0); // noviembre NO se filtró a diciembre
+  assert.equal(day7.savings.pendingAmount, 100);
+  assert.equal(day7.isEarlyMonth, true);
+  assert.ok(day7.earlyMonthNotice);
+  assert.match(day7.earlyMonthNotice!, /^Te quedan 100,00\s*€ para ahorro$/);
+
+  // Día 8: desaparece el aviso discreto, pero el resumen sigue íntegro
+  const day8 = computeMyMonthlyContributions({
+    todayISO: '2026-12-08',
+    monthKey: '2026-12',
+    memberUid: 'uidA',
+    memberAUid: 'uidA',
+    memberBUid: 'uidB',
+    hasPartner: true,
+    effectiveSplitPctA: 50,
+    commonAccountRadar: commonRadar400,
+    savingsEvaluation: savingsPlan200Eval,
+    accountMovements: excessAndSinglePendingMovs,
+  });
+  assert.equal(day8.isEarlyMonth, false);
+  assert.equal(day8.earlyMonthNotice, null);
+  assert.equal(day8.savings.pendingAmount, 100);
+
+  // 4) Movimiento pendiente de sincronización (pendingSync: true): no se muestra como confirmado
+  const pendingSyncSummary = computeMyMonthlyContributions({
+    todayISO: '2026-12-02',
+    monthKey: '2026-12',
+    memberUid: 'uidA',
+    memberAUid: 'uidA',
+    memberBUid: 'uidB',
+    hasPartner: true,
+    effectiveSplitPctA: 50,
+    commonAccountRadar: commonRadar400,
+    savingsEvaluation: savingsPlan200Eval,
+    accountMovements: [
+      {
+        id: 'amv_pending_sync',
+        account: 'ahorro',
+        kind: 'aportacion',
+        amount: 100,
+        date: '2026-12-02',
+        monthKey: '2026-12',
+        contributorOrigin: 'member',
+        contributorUid: 'uidA',
+        recordedByUid: 'uidA',
+        note: '',
+        createdAt: '2026-12-02T11:00:00Z',
+        pendingSync: true,
+      },
+    ],
+  });
+  assert.equal(pendingSyncSummary.savings.hasPendingSync, true);
+  assert.equal(pendingSyncSummary.savings.confirmedContributedAmount, 0);
+  assert.equal(pendingSyncSummary.savings.pendingSyncAmount, 100);
+  assert.equal(pendingSyncSummary.savings.status, 'pendiente_sincronizacion');
+  assert.equal(pendingSyncSummary.savings.statusLabel, 'Pendiente de sincronización');
+});
+
+test('96. Editar y eliminar aportaciones — Corrección en sitio, cambio de cuenta/persona/mes, Otros, meses cerrados y compatibilidad de backup', async () => {
+  const repo = new DemoHouseholdRepository();
+  const hid = 'demo_hogar_santsadurni';
+  const actorAlex = { uid: 'demo_alex', displayName: 'Alex', photoURL: '' };
+  const actorMarta = { uid: 'demo_marta', displayName: 'Marta', photoURL: '' };
+
+  let liveHousehold: Household | null = null;
+  let liveAccountMovs: AccountMovement[] = [];
+  let liveTxs: Transaction[] = [];
+  let liveGoals: SavingsGoal[] = [];
+  let liveGoalMovs: GoalMovement[] = [];
+  let liveRecurring: RecurringExpense[] = [];
+
+  const uH = repo.subscribeHousehold(hid, (h) => {
+    liveHousehold = h;
+  });
+  const uAm = repo.subscribeAccountMovements(hid, (m) => {
+    liveAccountMovs = m;
+  });
+  const uTx = repo.subscribeTransactionsByMonth(hid, '2026-12', 'demo_alex', (t) => {
+    liveTxs = t;
+  });
+  const uG = repo.subscribeGoals(hid, (g) => {
+    liveGoals = g;
+  });
+  const uGm = repo.subscribeGoalMovements(hid, (gm) => {
+    liveGoalMovs = gm;
+  });
+  const uRec = repo.subscribeRecurring(hid, (r) => {
+    liveRecurring = r;
+  });
+
+  // Configurar saldos de partida explícitos para ambas cuentas
+  await repo.saveCommonAccountOpeningBalance(
+    hid,
+    { amount: 500, referenceDate: '2026-12-01', sameDayPolicy: 'included_in_opening' },
+    actorAlex
+  );
+  await repo.saveSavingsAccountOpeningBalance(
+    hid,
+    { amount: 1000, referenceDate: '2026-12-01', sameDayPolicy: 'included_in_opening' },
+    actorAlex
+  );
+
+  // Limpiar movimientos de cuenta preexistentes en demo si los hubiera para trabajar con cifras exactas
+  for (const existing of [...liveAccountMovs]) {
+    await repo.deleteAccountMovement(hid, existing.id, actorAlex);
+  }
+  assert.equal(liveAccountMovs.length, 0);
+
+  const txCountBefore = liveTxs.length;
+
+  // 1) Registrar aportación de 200 € en Cuenta común y corregirla a 180 € (por Marta, conservando autoría original de Alex)
+  const movId = generateAccountMovementId();
+  await repo.addAccountMovement(
+    hid,
+    {
+      id: movId,
+      account: COMMON_ACCOUNT_ID,
+      kind: 'aportacion',
+      amount: 200,
+      date: '2026-12-04',
+      contributorOrigin: 'member',
+      contributorUid: 'demo_alex',
+      note: 'Transferencia inicial',
+    },
+    actorAlex
+  );
+  const createdMov = liveAccountMovs.find((m) => m.id === movId)!;
+  assert.ok(createdMov);
+  assert.equal(createdMov.amount, 200);
+  assert.equal(createdMov.recordedByUid, 'demo_alex');
+  const originalCreatedAt = createdMov.createdAt;
+
+  await repo.updateAccountMovement(
+    hid,
+    movId,
+    {
+      account: COMMON_ACCOUNT_ID,
+      amount: 180,
+      date: '2026-12-04',
+      contributorOrigin: 'member',
+      contributorUid: 'demo_alex',
+      note: 'Importe corregido',
+    },
+    actorMarta
+  );
+  const editedAmountMov = liveAccountMovs.find((m) => m.id === movId)!;
+  assert.equal(liveAccountMovs.filter((m) => m.id === movId).length, 1);
+  assert.equal(editedAmountMov.amount, 180);
+  assert.equal(editedAmountMov.recordedByUid, 'demo_alex', 'No debe sobrescribir recordedByUid original');
+  assert.equal(editedAmountMov.createdAt, originalCreatedAt, 'No debe sobrescribir createdAt original');
+  assert.equal(editedAmountMov.updatedByUid, 'demo_marta');
+  assert.ok(editedAmountMov.updatedAt);
+
+  const commonBalAfterEdit = computeCommonAccountBalance({
+    openingBalance: (liveHousehold as Household | null)?.commonAccountOpeningBalance,
+    accountMovements: liveAccountMovs,
+    transactions: [],
+    monthKey: '2026-12',
+    memberAUid: 'demo_alex',
+    memberBUid: 'demo_marta',
+    todayISO: '2026-12-10',
+  });
+  assert.equal(commonBalAfterEdit.registeredBalance, 680); // 500 + 180
+
+  // 2) Mover esa aportación de Cuenta común a Cuenta de ahorro -> deja de contar en común y cuenta una vez en ahorro + metas
+  await repo.updateAccountMovement(
+    hid,
+    movId,
+    {
+      account: 'ahorro',
+      amount: 180,
+      date: '2026-12-04',
+      contributorOrigin: 'member',
+      contributorUid: 'demo_alex',
+      note: 'Movida a ahorro',
+    },
+    actorAlex
+  );
+  assert.equal(liveAccountMovs.length, 1, 'Mover de cuenta no debe duplicar registros');
+  const commonBalAfterMove = computeCommonAccountBalance({
+    openingBalance: (liveHousehold as Household | null)?.commonAccountOpeningBalance,
+    accountMovements: liveAccountMovs,
+    transactions: [],
+    monthKey: '2026-12',
+    memberAUid: 'demo_alex',
+    memberBUid: 'demo_marta',
+    todayISO: '2026-12-10',
+  });
+  assert.equal(commonBalAfterMove.registeredBalance, 500);
+
+  const savingsAfterMove = computeSavingsAccountState({
+    openingBalance: (liveHousehold as Household | null)?.savingsAccountOpeningBalance,
+    accountMovements: liveAccountMovs,
+    goals: liveGoals,
+    goalMovements: liveGoalMovs,
+    habitualPlan: (liveHousehold as Household | null)?.habitualSavingsPlan,
+    monthKey: '2026-12',
+    memberAUid: 'demo_alex',
+    memberBUid: 'demo_marta',
+    todayISO: '2026-12-10',
+  });
+  assert.equal(savingsAfterMove.registeredBalance, 1180); // 1000 + 180
+  assert.equal(
+    roundCents(savingsAfterMove.totalAllocatedToGoals + savingsAfterMove.unassignedSavings),
+    1180
+  );
+
+  // Comprobar «Mis aportaciones del mes» tras mover de común a ahorro
+  const radarDec = computeCommonAccountRadar('2026-12', liveTxs, liveRecurring, 50, {
+    todayISO: '2026-12-04',
+  });
+  const savPlanRes = resolveEffectiveMonthSavingsPlan({
+    monthKey: '2026-12',
+    savedPlan: null,
+    habitualPlan: {
+      monthlyAmount: 400,
+      priorityGoalIds: [],
+      updatedBy: 'demo_alex',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+    goals: liveGoals,
+    movements: liveGoalMovs,
+    refDateISO: '2026-12-04',
+  });
+  const savPlanEval = evaluateMonthlySavingsPlan({
+    monthKey: '2026-12',
+    plan: savPlanRes.plan,
+    planSource: savPlanRes.source,
+    goals: liveGoals,
+    movements: liveGoalMovs,
+    refDateISO: '2026-12-04',
+  });
+
+  const alexSummaryAfterMove = computeMyMonthlyContributions({
+    todayISO: '2026-12-04',
+    monthKey: '2026-12',
+    memberUid: 'demo_alex',
+    memberAUid: 'demo_alex',
+    memberBUid: 'demo_marta',
+    hasPartner: true,
+    effectiveSplitPctA: 50,
+    commonAccountRadar: radarDec,
+    savingsEvaluation: savPlanEval,
+    accountMovements: liveAccountMovs,
+  });
+  assert.equal(alexSummaryAfterMove.expenses.contributedAmount, 0);
+  assert.equal(alexSummaryAfterMove.savings.contributedAmount, 180);
+  assert.equal(alexSummaryAfterMove.savings.pendingAmount, 20); // 200 - 180
+
+  // 3) Cambiar de pareja (Marta) a «Otros» -> sigue en saldo de la cuenta pero deja de contar para el pendiente personal de Marta
+  const partnerMovId = generateAccountMovementId();
+  await repo.addAccountMovement(
+    hid,
+    {
+      id: partnerMovId,
+      account: COMMON_ACCOUNT_ID,
+      kind: 'aportacion',
+      amount: 150,
+      date: '2026-12-05',
+      contributorOrigin: 'member',
+      contributorUid: 'demo_marta',
+      note: 'Ingreso Marta',
+    },
+    actorAlex
+  );
+  const martaBeforeOther = computeMyMonthlyContributions({
+    todayISO: '2026-12-05',
+    monthKey: '2026-12',
+    memberUid: 'demo_marta',
+    memberAUid: 'demo_alex',
+    memberBUid: 'demo_marta',
+    hasPartner: true,
+    effectiveSplitPctA: 50,
+    commonAccountRadar: radarDec,
+    savingsEvaluation: savPlanEval,
+    accountMovements: liveAccountMovs,
+  });
+  assert.equal(martaBeforeOther.expenses.contributedAmount, 150);
+
+  await repo.updateAccountMovement(
+    hid,
+    partnerMovId,
+    {
+      account: COMMON_ACCOUNT_ID,
+      amount: 150,
+      date: '2026-12-05',
+      contributorOrigin: 'other',
+      contributorUid: '',
+      note: 'Regalo familiar',
+    },
+    actorAlex
+  );
+  const commonBalWithOther = computeCommonAccountBalance({
+    openingBalance: (liveHousehold as Household | null)?.commonAccountOpeningBalance,
+    accountMovements: liveAccountMovs,
+    transactions: [],
+    monthKey: '2026-12',
+    memberAUid: 'demo_alex',
+    memberBUid: 'demo_marta',
+    todayISO: '2026-12-10',
+  });
+  assert.equal(commonBalWithOther.registeredBalance, 650); // 500 + 150 sigue contando en saldo
+  const martaAfterOther = computeMyMonthlyContributions({
+    todayISO: '2026-12-05',
+    monthKey: '2026-12',
+    memberUid: 'demo_marta',
+    memberAUid: 'demo_alex',
+    memberBUid: 'demo_marta',
+    hasPartner: true,
+    effectiveSplitPctA: 50,
+    commonAccountRadar: radarDec,
+    savingsEvaluation: savPlanEval,
+    accountMovements: liveAccountMovs,
+  });
+  assert.equal(martaAfterOther.expenses.contributedAmount, 0);
+
+  // 4) Eliminar un duplicado
+  const dupId = generateAccountMovementId();
+  await repo.addAccountMovement(
+    hid,
+    {
+      id: dupId,
+      account: 'ahorro',
+      kind: 'aportacion',
+      amount: 180,
+      date: '2026-12-04',
+      contributorOrigin: 'member',
+      contributorUid: 'demo_alex',
+      note: 'Duplicado',
+    },
+    actorAlex
+  );
+  assert.equal(liveAccountMovs.length, 3);
+  await repo.deleteAccountMovement(hid, dupId, actorAlex);
+  assert.equal(liveAccountMovs.length, 2);
+  assert.ok(!liveAccountMovs.some((m) => m.id === dupId));
+
+  // 5) No se permite editar una retirada (alcance estricto: solo aportaciones)
+  const wId = generateAccountMovementId();
+  await repo.addAccountMovement(
+    hid,
+    {
+      id: wId,
+      account: 'ahorro',
+      kind: 'retirada',
+      amount: 50,
+      date: '2026-12-06',
+      contributorOrigin: 'member',
+      contributorUid: 'demo_alex',
+      note: 'Retirada test',
+    },
+    actorAlex
+  );
+  await assert.rejects(
+    repo.updateAccountMovement(
+      hid,
+      wId,
+      {
+        account: 'ahorro',
+        amount: 40,
+        date: '2026-12-06',
+        contributorOrigin: 'member',
+        contributorUid: 'demo_alex',
+        note: 'Intento editar retirada',
+      },
+      actorAlex
+    ),
+    /Solo se pueden editar aportaciones/
+  );
+
+  // 6) Protección de meses cerrados: ni editar en mes cerrado ni mover una aportación abierta a un mes cerrado ni eliminar en mes cerrado
+  const novMovId = generateAccountMovementId();
+  await repo.addAccountMovement(
+    hid,
+    {
+      id: novMovId,
+      account: COMMON_ACCOUNT_ID,
+      kind: 'aportacion',
+      amount: 100,
+      date: '2026-11-15',
+      contributorOrigin: 'member',
+      contributorUid: 'demo_alex',
+      note: 'Noviembre antes de cerrar',
+    },
+    actorAlex
+  );
+  await repo.closeMonth(
+    hid,
+    {
+      monthKey: '2026-11',
+      totalSpent: 0,
+      paidA: 0,
+      paidB: 0,
+      paidComun: 0,
+      shareA: 0,
+      shareB: 0,
+      balanceA: 0,
+      settlementText: 'En paz',
+      closedBy: 'demo_alex',
+    },
+    actorAlex
+  );
+
+  // 6a) Editar movimiento cuyo mes original está cerrado -> rechazado
+  await assert.rejects(
+    repo.updateAccountMovement(
+      hid,
+      novMovId,
+      {
+        account: COMMON_ACCOUNT_ID,
+        amount: 90,
+        date: '2026-12-06',
+        contributorOrigin: 'member',
+        contributorUid: 'demo_alex',
+        note: 'Intentar sacar de mes cerrado',
+      },
+      actorAlex
+    ),
+    /cerrado/i
+  );
+
+  // 6b) Mover movimiento de mes abierto (2026-12) hacia mes cerrado (2026-11) -> rechazado
+  await assert.rejects(
+    repo.updateAccountMovement(
+      hid,
+      movId,
+      {
+        account: 'ahorro',
+        amount: 180,
+        date: '2026-11-20',
+        contributorOrigin: 'member',
+        contributorUid: 'demo_alex',
+        note: 'Intentar meter en mes cerrado',
+      },
+      actorAlex
+    ),
+    /cerrado/i
+  );
+
+  // 6c) Eliminar movimiento de mes cerrado -> rechazado
+  await assert.rejects(repo.deleteAccountMovement(hid, novMovId, actorAlex), /cerrado/i);
+
+  // 7) Gastos/presupuestos/liquidaciones intactos + compatibilidad de backup (conserva updatedByUid y acepta backups antiguos sin él)
+  assert.equal(liveTxs.length, txCountBefore);
+  const exported = await repo.exportBackup(hid, 'demo_alex');
+  const exportedEdited = exported.accountMovements?.find((m) => m.id === movId);
+  assert.ok(exportedEdited);
+  assert.equal(exportedEdited.updatedByUid, 'demo_alex');
+  assert.equal((exportedEdited as Record<string, unknown>).updatedAt, undefined);
+
+  const migrated = validateAndMigrateBackup(exported);
+  assert.equal(migrated.accountMovements?.find((m) => m.id === movId)?.updatedByUid, 'demo_alex');
+
+  const legacyCopy = JSON.parse(JSON.stringify(exported)) as NidoBackupV1;
+  if (legacyCopy.accountMovements) {
+    for (const m of legacyCopy.accountMovements) {
+      delete (m as Partial<AccountMovement>).updatedByUid;
+    }
+  }
+  const migratedLegacy = validateAndMigrateBackup(legacyCopy);
+  assert.equal(migratedLegacy.accountMovements?.length, exported.accountMovements?.length);
+  assert.equal(migratedLegacy.accountMovements?.find((m) => m.id === movId)?.updatedByUid, undefined);
+
+  uH();
+  uAm();
+  uTx();
+  uG();
+  uGm();
+  uRec();
+});
+
+test('97. evaluateContributionEditOpeningImpact — Avisa al cruzar el saldo de partida o cambiar de cuenta sin alterar saldos de partida', () => {
+  const commonOpening: AccountOpeningBalance = {
+    amount: 500,
+    referenceDate: '2026-12-01',
+    sameDayPolicy: 'included_in_opening',
+    configuredBy: 'uidA',
+    configuredAt: '2026-12-01T00:00:00Z',
+  };
+  const savingsOpening: AccountOpeningBalance = {
+    amount: 1000,
+    referenceDate: '2026-12-10',
+    sameDayPolicy: 'included_in_opening',
+    configuredBy: 'uidA',
+    configuredAt: '2026-12-10T00:00:00Z',
+  };
+
+  // 1) Misma cuenta: pasa de después (2026-12-05) a antes (2026-11-30) del saldo de partida
+  const leavesBalance = evaluateContributionEditOpeningImpact({
+    original: { account: COMMON_ACCOUNT_ID, date: '2026-12-05', amount: 200 },
+    next: { account: COMMON_ACCOUNT_ID, date: '2026-11-30', amount: 200 },
+    commonOpeningBalance: commonOpening,
+    savingsOpeningBalance: savingsOpening,
+  });
+  assert.equal(leavesBalance.crossesOpeningBoundary, true);
+  assert.equal(leavesBalance.changesAccount, false);
+  assert.equal(leavesBalance.severity, 'warning');
+  assert.match(leavesBalance.message ?? '', /antes del saldo de partida/i);
+  assert.match(leavesBalance.message ?? '', /no modificará el saldo de partida/i);
+
+  // 2) Misma cuenta: pasa de antes (2026-11-28) a después (2026-12-05) del saldo de partida
+  const entersBalance = evaluateContributionEditOpeningImpact({
+    original: { account: COMMON_ACCOUNT_ID, date: '2026-11-28', amount: 150 },
+    next: { account: COMMON_ACCOUNT_ID, date: '2026-12-05', amount: 160 },
+    commonOpeningBalance: commonOpening,
+    savingsOpeningBalance: savingsOpening,
+  });
+  assert.equal(entersBalance.crossesOpeningBoundary, true);
+  assert.equal(entersBalance.severity, 'warning');
+  assert.match(entersBalance.message ?? '', /pasará a sumarse al saldo calculado/i);
+
+  // 3) Misma cuenta y mismo lado del saldo de partida -> sin aviso
+  const sameSide = evaluateContributionEditOpeningImpact({
+    original: { account: COMMON_ACCOUNT_ID, date: '2026-12-05', amount: 200 },
+    next: { account: COMMON_ACCOUNT_ID, date: '2026-12-06', amount: 180 },
+    commonOpeningBalance: commonOpening,
+    savingsOpeningBalance: savingsOpening,
+  });
+  assert.equal(sameSide.crossesOpeningBoundary, false);
+  assert.equal(sameSide.changesAccount, false);
+  assert.equal(sameSide.severity, 'none');
+  assert.equal(sameSide.message, null);
+
+  // 4) Cambio de cuenta donde el destino (ahorro, ref 2026-12-10) excluye la fecha 2026-12-05 -> warning
+  const moveCrossesDestOpening = evaluateContributionEditOpeningImpact({
+    original: { account: COMMON_ACCOUNT_ID, date: '2026-12-05', amount: 180 },
+    next: { account: 'ahorro', date: '2026-12-05', amount: 180 },
+    commonOpeningBalance: commonOpening,
+    savingsOpeningBalance: savingsOpening,
+  });
+  assert.equal(moveCrossesDestOpening.changesAccount, true);
+  assert.equal(moveCrossesDestOpening.crossesOpeningBoundary, true);
+  assert.equal(moveCrossesDestOpening.severity, 'warning');
+  assert.match(moveCrossesDestOpening.message ?? '', /dejará de contar en el saldo calculado de Cuenta común/i);
+  assert.match(moveCrossesDestOpening.message ?? '', /antes del saldo de partida de Cuenta de ahorro/i);
+
+  // 5) Cambio de cuenta con fecha posterior en ambas cuentas (2026-12-15) -> info clara
+  const moveBothIncluded = evaluateContributionEditOpeningImpact({
+    original: { account: COMMON_ACCOUNT_ID, date: '2026-12-15', amount: 180 },
+    next: { account: 'ahorro', date: '2026-12-15', amount: 180 },
+    commonOpeningBalance: commonOpening,
+    savingsOpeningBalance: savingsOpening,
+  });
+  assert.equal(moveBothIncluded.changesAccount, true);
+  assert.equal(moveBothIncluded.crossesOpeningBoundary, false);
+  assert.equal(moveBothIncluded.severity, 'info');
+  assert.match(moveBothIncluded.message ?? '', /Dejará de contar en Cuenta común/i);
+  assert.match(moveBothIncluded.message ?? '', /Cuenta de ahorro/i);
+
+  // Los objetos de saldo de partida nunca se mutan
+  assert.equal(commonOpening.amount, 500);
+  assert.equal(savingsOpening.amount, 1000);
+});
+
+function parseCsvForTest(rawCsv: string) {
+  const parsed = parseStatementCsvLocally(rawCsv);
+  const headers = parsed.matrix[0] ?? [];
+  const dataRows = parsed.matrix.slice(1);
+  return { ...parsed, headers, dataRows };
+}
+
+function makeTestOpening(amount: number, referenceDate: string, sameDayPolicy: AccountOpeningBalance['sameDayPolicy'] = 'included_in_opening'): AccountOpeningBalance {
+  return {
+    amount,
+    referenceDate,
+    sameDayPolicy,
+    configuredBy: 'uidA',
+    configuredAt: `${referenceDate}T00:00:00Z`,
+  };
+}
+
+function makeTestTx(partial: Partial<Transaction> & Pick<Transaction, 'id' | 'concept' | 'amount' | 'date'>): Transaction {
+  return {
+    monthKey: partial.date.slice(0, 7),
+    category: 'otros',
+    paidBy: COMMON_ACCOUNT_ID,
+    recurringId: null,
+    splitPctA: 50,
+    isSettlement: false,
+    settlementTo: '',
+    isPrivate: false,
+    createdBy: 'uidA',
+    createdAt: `${partial.date}T10:00:00Z`,
+    updatedAt: `${partial.date}T10:00:00Z`,
+    notes: '',
+    ...partial,
+  };
+}
+
+function makeTestAccountMovement(
+  partial: Partial<AccountMovement> & Pick<AccountMovement, 'id' | 'account' | 'kind' | 'amount' | 'date'>
+): AccountMovement {
+  return {
+    monthKey: partial.date.slice(0, 7),
+    contributorOrigin: 'member',
+    contributorUid: 'uidA',
+    recordedByUid: 'uidA',
+    createdAt: `${partial.date}T10:00:00Z`,
+    note: '',
+    ...partial,
+  };
+}
+
+test('98. csvBalanceReview — Dos cargos iguales el mismo día quedan en Varias coincidencias y nunca emparejan doble', () => {
+  const csv = [
+    'Fecha;Concepto;Importe',
+    '2026-12-04;Café Centro;-4,50',
+    '2026-12-04;Café Centro;-4,50',
+  ].join('\n');
+
+  const parsed = parseCsvForTest(csv);
+  const mapping = guessStatementColumnMapping(parsed.headers);
+  const signCheck = detectCsvSignConvention(parsed.dataRows, mapping);
+  assert.equal(signCheck.isClear, true);
+  assert.equal(signCheck.detectedConvention, 'negative_outflow');
+
+  const preview = buildStatementPreviewRows(parsed.dataRows, mapping, 'negative_outflow', 'all');
+  assert.equal(preview.length, 2);
+
+  const opening = makeTestOpening(1000, '2026-12-01');
+
+  // Caso A: 2 cargos en CSV frente a 1 solo gasto en Nido (falta 1 cargo de 4,50 € en Nido)
+  const oneNidoTx = makeTestTx({
+    id: 'tx_cafe_1',
+    concept: 'Café Centro',
+    amount: 4.5,
+    category: 'ocio',
+    date: '2026-12-04',
+  });
+
+  const res2v1 = reconcileStatementWithNido({
+    account: COMMON_ACCOUNT_ID,
+    startDate: '2026-12-01',
+    endDate: '2026-12-10',
+    dateToleranceDays: 3,
+    signConvention: 'negative_outflow',
+    previewRows: preview,
+    hasBalanceColumnMapped: false,
+    productFilter: 'all',
+    distinctProducts: [],
+    openingBalance: opening,
+    accountMovements: [],
+    transactions: [oneNidoTx],
+    targetDifference: -4.5,
+  });
+
+  assert.equal(res2v1.possibleMatches.length, 0);
+  assert.equal(res2v1.multipleMatches.length, 2);
+  assert.equal(res2v1.onlyInCsv.length, 0);
+  assert.equal(res2v1.onlyInNido.length, 0);
+  assert.equal(res2v1.ambiguousGroups.length, 1);
+  assert.equal(res2v1.ambiguousGroups[0].settledCsvCount, 2);
+  assert.equal(res2v1.ambiguousGroups[0].confirmedNidoCount, 1);
+  assert.equal(res2v1.ambiguousGroups[0].netImbalanceCents, -450);
+  // Ninguna fila queda emparejada 1 a 1 con el mismo movimiento de Nido
+  for (const row of res2v1.multipleMatches) {
+    assert.equal(row.pairedNidoId, null);
+    assert.equal(row.candidates.length, 1);
+    assert.equal(row.candidates[0].nidoMovement.id, 'tx_cafe_1');
+  }
+  assert.equal(res2v1.differenceExplanation.explainedNet, -4.5);
+  assert.equal(res2v1.differenceExplanation.unexplainedRemainder, 0);
+
+  // Caso B: 2 cargos iguales en CSV frente a 2 cargos iguales en Nido -> sigue sin asumir cuál es cuál
+  const secondNidoTx: Transaction = {
+    ...oneNidoTx,
+    id: 'tx_cafe_2',
+    concept: 'Café tarde',
+  };
+
+  const res2v2 = reconcileStatementWithNido({
+    account: COMMON_ACCOUNT_ID,
+    startDate: '2026-12-01',
+    endDate: '2026-12-10',
+    dateToleranceDays: 3,
+    signConvention: 'negative_outflow',
+    previewRows: preview,
+    hasBalanceColumnMapped: false,
+    productFilter: 'all',
+    distinctProducts: [],
+    openingBalance: opening,
+    accountMovements: [],
+    transactions: [oneNidoTx, secondNidoTx],
+    targetDifference: 0,
+  });
+
+  assert.equal(res2v2.possibleMatches.length, 0);
+  assert.equal(res2v2.multipleMatches.length, 2);
+  assert.equal(res2v2.ambiguousGroups.length, 1);
+  assert.equal(res2v2.ambiguousGroups[0].netImbalanceCents, 0);
+  assert.equal(res2v2.differenceExplanation.explainedNet, 0);
+});
+
+test('99. csvBalanceReview — Aportación y transferencias entre cuentas comparan solo el lado de la cuenta elegida', () => {
+  const csv = [
+    'Fecha;Concepto;Importe',
+    '2026-12-02;Transferencia de Alex;+500,00',
+    '2026-12-03;A la Cuenta Remunerada;-200,00',
+  ].join('\n');
+
+  const parsed = parseCsvForTest(csv);
+  const mapping = guessStatementColumnMapping(parsed.headers);
+  const preview = buildStatementPreviewRows(parsed.dataRows, mapping, 'negative_outflow', 'all');
+
+  const opening = makeTestOpening(400, '2026-12-01');
+
+  // Movimientos en Nido: aportación a común + pareja de transferencia (retirada común + aportación ahorro)
+  const movements: AccountMovement[] = [
+    makeTestAccountMovement({
+      id: 'am_aport_common',
+      account: COMMON_ACCOUNT_ID,
+      kind: 'aportacion',
+      amount: 500,
+      date: '2026-12-02',
+      note: 'Aportación mensual',
+    }),
+    makeTestAccountMovement({
+      id: 'am_transfer_out_common',
+      account: COMMON_ACCOUNT_ID,
+      kind: 'retirada',
+      amount: 200,
+      date: '2026-12-03',
+      note: 'Traspaso a ahorro',
+    }),
+    makeTestAccountMovement({
+      id: 'am_transfer_in_savings',
+      account: 'ahorro',
+      kind: 'aportacion',
+      amount: 200,
+      date: '2026-12-03',
+      note: 'Traspaso desde cuenta común',
+    }),
+  ];
+
+  const commonRes = reconcileStatementWithNido({
+    account: COMMON_ACCOUNT_ID,
+    startDate: '2026-12-01',
+    endDate: '2026-12-10',
+    dateToleranceDays: 2,
+    signConvention: 'negative_outflow',
+    previewRows: preview,
+    hasBalanceColumnMapped: false,
+    productFilter: 'all',
+    distinctProducts: [],
+    openingBalance: opening,
+    accountMovements: movements,
+    transactions: [],
+    memberLabel: (uid) => (uid === 'uidA' ? 'Alex' : 'María'),
+    targetDifference: 0,
+  });
+
+  // Cuenta común ve la aportación (+500) y SOLO la salida (-200), nunca la entrada de ahorro (+200)
+  assert.equal(commonRes.possibleMatches.length, 2);
+  assert.equal(commonRes.onlyInCsv.length, 0);
+  assert.equal(commonRes.onlyInNido.length, 0);
+  const contribMatch = commonRes.possibleMatches.find((m) => m.pairedNidoId === 'am_aport_common');
+  assert.ok(contribMatch);
+  assert.ok(contribMatch.candidates[0].conceptHint);
+  const transferOutMatch = commonRes.possibleMatches.find((m) => m.pairedNidoId === 'am_transfer_out_common');
+  assert.ok(transferOutMatch);
+
+  // En Cuenta de ahorro con su extracto (+200), SOLO se compara la entrada de ahorro
+  const savingsCsv = ['Fecha;Concepto;Importe', '2026-12-03;Desde cuenta común;+200,00'].join('\n');
+  const parsedSav = parseCsvForTest(savingsCsv);
+  const mapSav = guessStatementColumnMapping(parsedSav.headers);
+  const prevSav = buildStatementPreviewRows(parsedSav.dataRows, mapSav, 'negative_outflow', 'all');
+
+  const savingsRes = reconcileStatementWithNido({
+    account: 'ahorro',
+    startDate: '2026-12-01',
+    endDate: '2026-12-10',
+    dateToleranceDays: 2,
+    signConvention: 'negative_outflow',
+    previewRows: prevSav,
+    hasBalanceColumnMapped: false,
+    productFilter: 'all',
+    distinctProducts: [],
+    openingBalance: opening,
+    accountMovements: movements,
+    transactions: [],
+    targetDifference: 0,
+  });
+
+  assert.equal(savingsRes.possibleMatches.length, 1);
+  assert.equal(savingsRes.possibleMatches[0].pairedNidoId, 'am_transfer_in_savings');
+  assert.equal(savingsRes.onlyInNido.length, 0);
+  assert.equal(savingsRes.onlyInCsv.length, 0);
+});
+
+test('100. csvBalanceReview — Cargo pendiente en el banco y recibo programado sin confirmar en Nido', () => {
+  const csv = [
+    'Fecha,Descripción,Importe,State',
+    '2026-12-02,Alquiler piso,-850.00,COMPLETADO',
+    '2026-12-04,Restaurante Esquina,-28.50,PENDIENTE',
+  ].join('\n');
+
+  const parsed = parseCsvForTest(csv);
+  const mapping = guessStatementColumnMapping(parsed.headers);
+  const preview = buildStatementPreviewRows(parsed.dataRows, mapping, 'negative_outflow', 'all');
+  assert.equal(preview[0].bankState, 'completed');
+  assert.equal(preview[1].bankState, 'pending');
+
+  const opening = makeTestOpening(2000, '2026-12-01');
+
+  // Dos recibos programados sin confirmar en Nido: Alquiler (sí aparece en CSV) e Internet (no aparece en CSV)
+  const txs: Transaction[] = [
+    makeTestTx({
+      id: 'tx_rec_alquiler',
+      concept: 'Alquiler',
+      amount: 850,
+      category: 'alquiler',
+      date: '2026-12-02',
+      recurringId: 'rec_alquiler',
+      chargeConfirmed: false,
+    }),
+    makeTestTx({
+      id: 'tx_rec_fibra',
+      concept: 'Fibra casa',
+      amount: 39.9,
+      category: 'internet',
+      date: '2026-12-05',
+      recurringId: 'rec_fibra',
+      chargeConfirmed: false,
+    }),
+  ];
+
+  // El banco tiene 878,50 € menos que Nido (850 del alquiler cobrado + 28,50 del cargo pendiente)
+  const result = reconcileStatementWithNido({
+    account: COMMON_ACCOUNT_ID,
+    startDate: '2026-12-01',
+    endDate: '2026-12-10',
+    dateToleranceDays: 3,
+    signConvention: 'negative_outflow',
+    previewRows: preview,
+    hasBalanceColumnMapped: false,
+    productFilter: 'all',
+    distinctProducts: [],
+    openingBalance: opening,
+    accountMovements: [],
+    transactions: txs,
+    targetDifference: -878.5,
+  });
+
+  // El alquiler se marca como coincidencia con recibo programado SIN confirmar (nunca como ya confirmado)
+  assert.equal(result.possibleMatches.length, 1);
+  assert.equal(result.possibleMatches[0].pairedNidoId, 'tx_rec_alquiler');
+  assert.equal(result.possibleMatches[0].matchesUnconfirmedScheduled, true);
+
+  // La fibra NO aparece en "Solo en Nido" (porque no ha descontado saldo), sino en la lista informativa aparte
+  assert.equal(result.onlyInNido.length, 0);
+  assert.equal(result.unconfirmedScheduledOnlyInNido.length, 1);
+  assert.equal(result.unconfirmedScheduledOnlyInNido[0].id, 'tx_rec_fibra');
+
+  // El restaurante pendiente está en "Solo en el extracto" con estado pendiente
+  assert.equal(result.onlyInCsv.length, 1);
+  assert.equal(result.onlyInCsv[0].csvRow.bankState, 'pending');
+  assert.equal(result.pendingBankCsvRowsCount, 1);
+
+  // Explicación: -850 liquidados explicados + (-28,50) pendientes => cubre los -878,50 exactos si el banco descuenta pendientes
+  assert.equal(result.differenceExplanation.unconfirmedScheduledMatchedNet, -850);
+  assert.equal(result.differenceExplanation.explainedNet, -850);
+  assert.equal(result.differenceExplanation.pendingBankRowsNet, -28.5);
+  assert.equal(result.differenceExplanation.unexplainedRemainder, -28.5);
+  assert.equal(result.differenceExplanation.unexplainedRemainderIncludingPending, 0);
+});
+
+test('101. csvBalanceReview — Falta una fila en cada lado, diferencia parcial y CSV sin columna de saldo', () => {
+  const csv = [
+    'Fecha;Concepto;Importe',
+    '2026-12-02;Supermercado Día;-42,00',
+    '2026-12-04;Farmacia Guardia;-18,50',
+  ].join('\n');
+
+  const parsed = parseCsvForTest(csv);
+  const mapping = guessStatementColumnMapping(parsed.headers);
+  assert.equal(mapping.balanceIndex, null);
+  const preview = buildStatementPreviewRows(parsed.dataRows, mapping, 'negative_outflow', 'all');
+
+  const opening = makeTestOpening(500, '2026-12-01');
+
+  const txs: Transaction[] = [
+    makeTestTx({
+      id: 'tx_super',
+      concept: 'Supermercado Día',
+      amount: 42,
+      category: 'supermercado',
+      date: '2026-12-02',
+    }),
+    makeTestTx({
+      id: 'tx_only_nido',
+      concept: 'Panadería barrio',
+      amount: 6.5,
+      category: 'supermercado',
+      date: '2026-12-03',
+    }),
+  ];
+
+  // Diferencia neta explicable: -18,50 (solo en CSV) + (+6,50 por gasto solo en Nido) = -12,00 €
+  // Si el banco marca -20,00 € de diferencia, quedan -8,00 € sin explicar
+  const result = reconcileStatementWithNido({
+    account: COMMON_ACCOUNT_ID,
+    startDate: '2026-12-01',
+    endDate: '2026-12-10',
+    dateToleranceDays: 2,
+    signConvention: 'negative_outflow',
+    previewRows: preview,
+    hasBalanceColumnMapped: false,
+    productFilter: 'all',
+    distinctProducts: [],
+    openingBalance: opening,
+    accountMovements: [],
+    transactions: txs,
+    targetDifference: -20,
+  });
+
+  assert.equal(result.possibleMatches.length, 1);
+  assert.equal(result.possibleMatches[0].pairedNidoId, 'tx_super');
+  assert.equal(result.onlyInCsv.length, 1);
+  assert.equal(result.onlyInCsv[0].csvRow.concept, 'Farmacia Guardia');
+  assert.equal(result.onlyInNido.length, 1);
+  assert.equal(result.onlyInNido[0].id, 'tx_only_nido');
+
+  assert.equal(result.differenceExplanation.soloExtractoSettledNet, -18.5);
+  assert.equal(result.differenceExplanation.soloNidoNet, 6.5);
+  assert.equal(result.differenceExplanation.explainedNet, -12);
+  assert.equal(result.differenceExplanation.unexplainedRemainder, -8);
+  assert.equal(result.csvBalanceInfo.hasBalanceColumn, false);
+  assert.equal(result.csvBalanceInfo.firstBalance, null);
+  assert.equal(result.csvBalanceInfo.lastBalance, null);
+  assert.match(result.csvBalanceInfo.note, /no incluye una columna de saldo/i);
+});
+
+test('102. csvBalanceReview — Intervalo anterior o parcialmente anterior al saldo de partida', () => {
+  const opening = makeTestOpening(1000, '2026-12-01');
+
+  assert.equal(evaluateOpeningIntervalStatus(opening, '2026-11-01', '2026-11-30'), 'entirely_before_opening');
+  assert.equal(evaluateOpeningIntervalStatus(opening, '2026-11-15', '2026-12-01'), 'entirely_before_opening');
+  assert.equal(evaluateOpeningIntervalStatus(opening, '2026-11-25', '2026-12-05'), 'partially_before_opening');
+  assert.equal(evaluateOpeningIntervalStatus(opening, '2026-12-02', '2026-12-10'), 'after_opening');
+
+  const csv = [
+    'Fecha;Concepto;Importe',
+    '2026-11-20;Mercadona Noviembre;-55,00',
+    '2026-12-03;Mercadona Diciembre;-30,00',
+  ].join('\n');
+  const parsed = parseCsvForTest(csv);
+  const mapping = guessStatementColumnMapping(parsed.headers);
+  const preview = buildStatementPreviewRows(parsed.dataRows, mapping, 'negative_outflow', 'all');
+
+  // 1) Intervalo completamente anterior al saldo de partida
+  const beforeRes = reconcileStatementWithNido({
+    account: COMMON_ACCOUNT_ID,
+    startDate: '2026-11-01',
+    endDate: '2026-11-30',
+    dateToleranceDays: 2,
+    signConvention: 'negative_outflow',
+    previewRows: preview,
+    hasBalanceColumnMapped: false,
+    productFilter: 'all',
+    distinctProducts: [],
+    openingBalance: opening,
+    accountMovements: [],
+    transactions: [],
+    targetDifference: -55,
+  });
+
+  assert.equal(beforeRes.openingIntervalStatus, 'entirely_before_opening');
+  assert.equal(beforeRes.differenceExplanation.canExplainCurrentBalance, false);
+  assert.equal(beforeRes.differenceExplanation.explainedNet, 0);
+  assert.match(beforeRes.openingNotice ?? '', /anterior al saldo de partida/i);
+
+  // 2) Intervalo parcialmente anterior: la fila de noviembre se excluye del cálculo actual y solo cuenta diciembre
+  const partialRes = reconcileStatementWithNido({
+    account: COMMON_ACCOUNT_ID,
+    startDate: '2026-11-15',
+    endDate: '2026-12-05',
+    dateToleranceDays: 2,
+    signConvention: 'negative_outflow',
+    previewRows: preview,
+    hasBalanceColumnMapped: false,
+    productFilter: 'all',
+    distinctProducts: [],
+    openingBalance: opening,
+    accountMovements: [],
+    transactions: [],
+    targetDifference: -30,
+  });
+
+  assert.equal(partialRes.openingIntervalStatus, 'partially_before_opening');
+  assert.equal(partialRes.beforeOpeningCsvRowsCount, 1);
+  assert.equal(partialRes.onlyInCsv.length, 1);
+  assert.equal(partialRes.onlyInCsv[0].csvRow.dateISO, '2026-12-03');
+  assert.equal(partialRes.differenceExplanation.explainedNet, -30);
+  assert.equal(partialRes.differenceExplanation.unexplainedRemainder, 0);
+});
+
+test('103. csvBalanceReview — Convención de signo poco clara obliga a elegir antes de comparar', () => {
+  // Todos los importes positivos sin signo '+' ni '-' ni columna de tipo/dirección
+  const ambiguousCsv = [
+    'Fecha;Concepto;Importe',
+    '2026-12-02;Mercadona;48,20',
+    '2026-12-03;Transferencia recibida;300,00',
+    '2026-12-04;Farmacia;12,90',
+  ].join('\n');
+
+  const parsed = parseCsvForTest(ambiguousCsv);
+  const mapping = guessStatementColumnMapping(parsed.headers);
+  const analysis = detectCsvSignConvention(parsed.dataRows, mapping);
+  assert.equal(analysis.isClear, false);
+  assert.equal(analysis.detectedConvention, null);
+  assert.equal(analysis.negativeCount, 0);
+  assert.equal(analysis.positiveCount, 3);
+
+  // Sin convención elegida, las filas de vista previa marcan direction = null
+  const previewNoConv = buildStatementPreviewRows(parsed.dataRows, mapping, null, 'all');
+  assert.equal(previewNoConv.every((r) => r.direction === null && r.effectiveSignedAmount === null), true);
+
+  // Al elegir 'all_outflow', todas pasan a salida negativa
+  const previewAllOut = buildStatementPreviewRows(parsed.dataRows, mapping, 'all_outflow', 'all');
+  assert.equal(previewAllOut.every((r) => r.direction === 'outflow' && (r.effectiveSignedAmount ?? 0) < 0), true);
+
+  // Con columna de dirección explícita (Cargo/Abono) sí es clara automáticamente
+  const dirCsv = [
+    'Fecha;Concepto;Importe;Movimiento',
+    '2026-12-02;Mercadona;48,20;Cargo',
+    '2026-12-03;Nómina;300,00;Abono',
+  ].join('\n');
+  const parsedDir = parseCsvForTest(dirCsv);
+  const mapDir = guessStatementColumnMapping(parsedDir.headers);
+  const analysisDir = detectCsvSignConvention(parsedDir.dataRows, mapDir);
+  assert.equal(analysisDir.isClear, true);
+  assert.equal(analysisDir.detectedConvention, 'direction_column');
+  const previewDir = buildStatementPreviewRows(parsedDir.dataRows, mapDir, 'direction_column', 'all');
+  assert.equal(previewDir[0].direction, 'outflow');
+  assert.equal(previewDir[0].effectiveSignedAmount, -48.2);
+  assert.equal(previewDir[1].direction, 'inflow');
+  assert.equal(previewDir[1].effectiveSignedAmount, 300);
+});
+
+test('104. csvBalanceReview — Extracto real de Revolut adjunto (mojibake, productos Actual/Depósito, 3 PENDIENTE y transferencias)', () => {
+  const revolutPath = path.resolve(
+    process.cwd(),
+    'public/assets/aistudio/account-statement_2026-11-01_2026-12-04_es_193109_01be9b9f.csv'
+  );
+  assert.equal(fs.existsSync(revolutPath), true, 'Debe existir el CSV de Revolut adjunto');
+  const rawCsv = fs.readFileSync(revolutPath, 'utf8');
+
+  // Reparación de mojibake UTF-8 sin romper texto válido
+  assert.equal(repairUtf8Mojibake('DescripciÃ³n DepÃ³sito El Corte InglÃ©s'), 'Descripción Depósito El Corte Inglés');
+  assert.equal(repairUtf8Mojibake('Descripción válida con ñ y €'), 'Descripción válida con ñ y €');
+
+  const parsed = parseCsvForTest(rawCsv);
+  assert.equal(parsed.delimiter, ',');
+  assert.equal(parsed.headers.length, 10);
+  assert.equal(parsed.headers[4], 'Descripción');
+  assert.equal(parsed.headers[3], 'Fecha de finalización');
+  assert.equal(parsed.dataRows.length, 72);
+
+  const mapping = guessStatementColumnMapping(parsed.headers);
+  assert.equal(mapping.dateIndex, 2); // Fecha de inicio (siempre rellena incluso en PENDIENTE)
+  assert.equal(mapping.conceptIndex, 4); // Descripción
+  assert.equal(mapping.amountIndex, 5); // Importe
+  assert.equal(mapping.productIndex, 1); // Producto
+  assert.equal(mapping.stateIndex, 8); // State
+  assert.equal(mapping.balanceIndex, 9); // Saldo
+  assert.equal(mapping.feeIndex, 6); // Comisión
+  assert.equal(mapping.typeIndex, 0); // Tipo
+
+  const products = extractDistinctProducts(parsed.dataRows, mapping.productIndex);
+  assert.deepEqual(products, ['Actual', 'Depósito']);
+  assert.equal(suggestProductFilterForAccount(products, COMMON_ACCOUNT_ID), 'Actual');
+  assert.equal(suggestProductFilterForAccount(products, 'ahorro'), 'Depósito');
+
+  const signAnalysis = detectCsvSignConvention(parsed.dataRows, mapping);
+  assert.equal(signAnalysis.isClear, true);
+  assert.equal(signAnalysis.detectedConvention, 'negative_outflow');
+
+  // Vista previa para Cuenta común (Producto = Actual)
+  const commonPreview = buildStatementPreviewRows(parsed.dataRows, mapping, 'negative_outflow', 'Actual');
+  assert.equal(commonPreview.length, 50);
+  const pendingRows = commonPreview.filter((r) => r.bankState === 'pending');
+  assert.equal(pendingRows.length, 3);
+  assert.deepEqual(
+    pendingRows.map((r) => r.concept),
+    ['Le Regent', 'Snack Merci', 'BP 3000 Parc Tourny']
+  );
+  // Todos los PENDIENTE conservan fecha válida gracias a Fecha de inicio
+  assert.equal(pendingRows.every((r) => r.dateISO !== null), true);
+
+  // Vista previa para Cuenta de ahorro (Producto = Depósito)
+  const savingsPreview = buildStatementPreviewRows(parsed.dataRows, mapping, 'negative_outflow', 'Depósito');
+  assert.equal(savingsPreview.length, 22);
+  assert.equal(savingsPreview.some((r) => r.concept.includes('Interés neto pagado')), true);
+  assert.equal(savingsPreview.every((r) => r.product === 'Depósito'), true);
+
+  const bounds = detectStatementDateBounds(commonPreview);
+  assert.equal(bounds.minDate, '2026-11-01');
+  assert.equal(bounds.maxDate, '2026-12-04');
+
+  // Conciliación de muestra con la transferencia real de Revolut del 2026-11-01 (-200 € en Actual / +200 € en Depósito)
+  const openingNov = makeTestOpening(800, '2026-11-01', 'count_after_opening');
+  const sampleTransferMovements: AccountMovement[] = [
+    makeTestAccountMovement({
+      id: 'am_rev_tr_out',
+      account: COMMON_ACCOUNT_ID,
+      kind: 'retirada',
+      amount: 200,
+      date: '2026-11-01',
+      note: 'A la Cuenta Remunerada',
+    }),
+    makeTestAccountMovement({
+      id: 'am_rev_tr_in',
+      account: 'ahorro',
+      kind: 'aportacion',
+      amount: 200,
+      date: '2026-11-01',
+      note: 'Desde Cuenta común',
+    }),
+  ];
+
+  const revCommonResult = reconcileStatementWithNido({
+    account: COMMON_ACCOUNT_ID,
+    startDate: '2026-11-01',
+    endDate: '2026-11-02',
+    dateToleranceDays: 1,
+    signConvention: 'negative_outflow',
+    previewRows: commonPreview,
+    hasBalanceColumnMapped: mapping.balanceIndex !== null,
+    productFilter: 'Actual',
+    distinctProducts: products,
+    openingBalance: openingNov,
+    accountMovements: sampleTransferMovements,
+    transactions: [],
+    targetDifference: null,
+  });
+
+  assert.equal(revCommonResult.csvBalanceInfo.hasBalanceColumn, true);
+  assert.ok(revCommonResult.csvBalanceInfo.firstBalance !== null);
+  assert.ok(revCommonResult.csvBalanceInfo.lastBalance !== null);
+  assert.equal(revCommonResult.possibleMatches.some((m) => m.pairedNidoId === 'am_rev_tr_out'), true);
+  // La contrapartida de ahorro NO aparece como "Solo en Nido" en Cuenta común
+  assert.equal(revCommonResult.onlyInNido.some((m) => m.id === 'am_rev_tr_in'), false);
+
+  // Y en Cuenta de ahorro (Depósito) ocurre exactamente al revés: solo se empareja la entrada +200 €
+  const revSavingsResult = reconcileStatementWithNido({
+    account: 'ahorro',
+    startDate: '2026-11-01',
+    endDate: '2026-11-02',
+    dateToleranceDays: 1,
+    signConvention: 'negative_outflow',
+    previewRows: savingsPreview,
+    hasBalanceColumnMapped: mapping.balanceIndex !== null,
+    productFilter: 'Depósito',
+    distinctProducts: products,
+    openingBalance: openingNov,
+    accountMovements: sampleTransferMovements,
+    transactions: [],
+    targetDifference: null,
+  });
+  assert.equal(revSavingsResult.possibleMatches.some((m) => m.pairedNidoId === 'am_rev_tr_in'), true);
+  assert.equal(revSavingsResult.onlyInNido.some((m) => m.id === 'am_rev_tr_out'), false);
+
+  assert.equal(classifyBankRowState('PENDIENTE'), 'pending');
+  assert.equal(classifyBankRowState('REVERTIDO'), 'reverted');
+  assert.equal(classifyBankRowState('COMPLETADO'), 'completed');
+});
+
+test('105. csvBalanceReview — Estrictamente de lectura: no escribe gastos, movimientos, saldos, logs ni backups', async () => {
+  const repo = new DemoHouseholdRepository();
+  const hid = 'demo_household';
+  const beforeBackup = await repo.exportBackup(hid, 'demo_alex');
+  const beforeSnapshot = JSON.stringify({ ...beforeBackup, exportedAt: '' });
+
+  const txs = await repo.fetchSharedTransactions(hid);
+  let liveAccountMovements: AccountMovement[] = [];
+  let liveOpening: AccountOpeningBalance | null | undefined;
+  const unsubH = repo.subscribeHousehold(hid, (h) => {
+    liveOpening = h?.commonAccountOpeningBalance;
+  });
+  const unsubAm = repo.subscribeAccountMovements(hid, (m) => {
+    liveAccountMovements = m;
+  });
+
+  const sampleCsv = [
+    'Fecha;Concepto;Importe',
+    '2026-12-02;Compra desconocida;-33,40',
+    '2026-12-03;Aportación extra;+150,00',
+  ].join('\n');
+  const parsed = parseCsvForTest(sampleCsv);
+  const mapping = guessStatementColumnMapping(parsed.headers);
+  const preview = buildStatementPreviewRows(parsed.dataRows, mapping, 'negative_outflow', 'all');
+
+  const review = reconcileStatementWithNido({
+    account: COMMON_ACCOUNT_ID,
+    startDate: '2026-12-01',
+    endDate: '2026-12-31',
+    dateToleranceDays: 3,
+    signConvention: 'negative_outflow',
+    previewRows: preview,
+    hasBalanceColumnMapped: false,
+    productFilter: 'all',
+    distinctProducts: [],
+    openingBalance: liveOpening,
+    accountMovements: liveAccountMovements,
+    transactions: txs,
+    targetDifference: 116.6,
+  });
+
+  assert.equal(review.onlyInCsv.length, 2);
+
+  const afterBackup = await repo.exportBackup(hid, 'demo_alex');
+  const afterSnapshot = JSON.stringify({ ...afterBackup, exportedAt: '' });
+  assert.equal(afterSnapshot, beforeSnapshot, 'Revisar extracto CSV no debe mutar ningún dato ni backup');
+
+  unsubH();
+  unsubAm();
+});
+
+
+
+
+
+
+
+
+
 
 
 

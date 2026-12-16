@@ -38,11 +38,11 @@ service cloud.firestore {
     }
 
     function isNonNegNumber(n) {
-      return (n is int || n is float) && n >= 0;
+      return n is number && n >= 0;
     }
 
     function isFiniteNumber(n) {
-      return n is int || n is float;
+      return n is number;
     }
 
     function isValidHexColor(c) {
@@ -59,6 +59,10 @@ service cloud.firestore {
 
     function isValidCheckoutId(id) {
       return id is string && id.size() >= 10 && id.size() <= 48 && id.matches('^chk_[a-zA-Z0-9_]{6,40}$');
+    }
+
+    function isValidAccountMovementId(id) {
+      return id is string && id.size() >= 10 && id.size() <= 48 && id.matches('^amv_[a-zA-Z0-9_]{6,40}$');
     }
 
     function isValidShoppingOverrideKey(id) {
@@ -149,14 +153,13 @@ service cloud.firestore {
 
     function isValidSettings(s) {
       return s is map
-        && s.keys().hasAll(['splitMode', 'presetA', 'presetB', 'incomeA', 'incomeB', 'currency'])
         && s.keys().hasOnly(['splitMode', 'presetA', 'presetB', 'incomeA', 'incomeB', 'currency'])
         && (s.splitMode in ['income', 'preset', 'custom'])
-        && isFiniteNumber(s.presetA) && s.presetA >= 0 && s.presetA <= 100
-        && isFiniteNumber(s.presetB) && s.presetB >= 0 && s.presetB <= 100
+        && s.presetA is number && s.presetA >= 0 && s.presetA <= 100
+        && s.presetB is number && s.presetB >= 0 && s.presetB <= 100
         && (s.presetA + s.presetB) == 100
-        && isNonNegNumber(s.incomeA)
-        && isNonNegNumber(s.incomeB)
+        && s.incomeA is number && s.incomeA >= 0
+        && s.incomeB is number && s.incomeB >= 0
         && s.currency == 'EUR';
     }
 
@@ -222,7 +225,7 @@ service cloud.firestore {
       return bal == null
         || (
           bal is map
-          && bal.keys().hasAll(['amount', 'referenceDate', 'updatedBy', 'updatedAt'])
+          && bal.size() == 4
           && bal.keys().hasOnly(['amount', 'referenceDate', 'updatedBy', 'updatedAt'])
           && isNonNegNumber(bal.amount)
           && isValidDateStr(bal.referenceDate)
@@ -231,54 +234,62 @@ service cloud.firestore {
         );
     }
 
+    function isValidAccountOpeningBalance(bal) {
+      return bal == null
+        || (
+          bal is map
+          && bal.size() == 5
+          && bal.keys().hasOnly(['amount', 'referenceDate', 'sameDayPolicy', 'configuredBy', 'configuredAt'])
+          && isNonNegNumber(bal.amount)
+          && isValidDateStr(bal.referenceDate)
+          && (bal.sameDayPolicy in ['included_in_opening', 'count_after_opening'])
+          && bal.configuredBy is string && bal.configuredBy.size() >= 1 && bal.configuredBy.size() <= 128
+          && bal.configuredAt is string && bal.configuredAt.size() >= 1 && bal.configuredAt.size() <= 64
+        );
+    }
+
+    function isValidExtraPaycheck(e) {
+      return e is map
+        && e.keys().hasOnly(['id', 'label', 'amount', 'expectedMonth'])
+        && e.id is string && e.id != '' && e.id.size() <= 48
+        && e.label is string && e.label != '' && e.label.size() <= 60
+        && e.amount is number && e.amount >= 0
+        && (!('expectedMonth' in e) || e.expectedMonth == null || (e.expectedMonth is int && e.expectedMonth >= 1 && e.expectedMonth <= 12));
+    }
+
+    function isValidOtherIncome(o) {
+      return o is map
+        && o.keys().hasOnly(['id', 'concept', 'amount', 'frequency', 'kind', 'includeInAnnualEstimate'])
+        && o.id is string && o.id != '' && o.id.size() <= 48
+        && o.concept is string && o.concept != '' && o.concept.size() <= 80
+        && o.amount is number && o.amount >= 0
+        && (o.frequency in ['mensual', 'trimestral', 'semestral', 'anual', 'puntual'])
+        && (o.kind in ['recurrente', 'puntual_o_incierto'])
+        && o.includeInAnnualEstimate is bool;
+    }
+
     function isValidMemberIncomeProfile(p) {
       return p is map
-        && p.keys().hasAll(['mode', 'quickMonthlyNet', 'ordinaryPayAmount', 'ordinaryPayCount', 'extraPaychecks', 'otherIncomes'])
         && p.keys().hasOnly(['mode', 'quickMonthlyNet', 'ordinaryPayAmount', 'ordinaryPayCount', 'extraPaychecks', 'otherIncomes'])
         && (p.mode in ['rapida', 'detallada'])
-        && isNonNegNumber(p.quickMonthlyNet)
-        && isNonNegNumber(p.ordinaryPayAmount)
+        && p.quickMonthlyNet is number && p.quickMonthlyNet >= 0
+        && p.ordinaryPayAmount is number && p.ordinaryPayAmount >= 0
         && p.ordinaryPayCount is int && p.ordinaryPayCount >= 0 && p.ordinaryPayCount <= 24
         && p.extraPaychecks is list && p.extraPaychecks.size() <= 12
-        && (
-          p.extraPaychecks.size() == 0
-          || (
-            p.extraPaychecks[0] is map
-            && p.extraPaychecks[0].keys().hasAll(['id', 'label', 'amount'])
-            && p.extraPaychecks[0].keys().hasOnly(['id', 'label', 'amount', 'expectedMonth'])
-            && p.extraPaychecks[0].id is string && p.extraPaychecks[0].id.size() >= 1 && p.extraPaychecks[0].id.size() <= 48
-            && p.extraPaychecks[0].label is string && p.extraPaychecks[0].label.size() >= 1 && p.extraPaychecks[0].label.size() <= 60
-            && isNonNegNumber(p.extraPaychecks[0].amount)
-            && (!('expectedMonth' in p.extraPaychecks[0]) || p.extraPaychecks[0].expectedMonth == null || (p.extraPaychecks[0].expectedMonth is int && p.extraPaychecks[0].expectedMonth >= 1 && p.extraPaychecks[0].expectedMonth <= 12))
-          )
-        )
+        && (p.extraPaychecks.size() == 0 || isValidExtraPaycheck(p.extraPaychecks[0]))
         && p.otherIncomes is list && p.otherIncomes.size() <= 20
-        && (
-          p.otherIncomes.size() == 0
-          || (
-            p.otherIncomes[0] is map
-            && p.otherIncomes[0].keys().hasAll(['id', 'concept', 'amount', 'frequency', 'kind', 'includeInAnnualEstimate'])
-            && p.otherIncomes[0].keys().hasOnly(['id', 'concept', 'amount', 'frequency', 'kind', 'includeInAnnualEstimate'])
-            && p.otherIncomes[0].id is string && p.otherIncomes[0].id.size() >= 1 && p.otherIncomes[0].id.size() <= 48
-            && p.otherIncomes[0].concept is string && p.otherIncomes[0].concept.size() >= 1 && p.otherIncomes[0].concept.size() <= 80
-            && isNonNegNumber(p.otherIncomes[0].amount)
-            && (p.otherIncomes[0].frequency in ['mensual', 'trimestral', 'semestral', 'anual', 'puntual'])
-            && (p.otherIncomes[0].kind in ['recurrente', 'puntual_o_incierto'])
-            && p.otherIncomes[0].includeInAnnualEstimate is bool
-          )
-        );
+        && (p.otherIncomes.size() == 0 || isValidOtherIncome(p.otherIncomes[0]));
     }
 
     function isValidIncomeConfig(cfg) {
       return cfg == null
         || (
           cfg is map
-          && cfg.keys().hasAll(['memberA', 'memberB', 'updatedBy', 'updatedAt'])
           && cfg.keys().hasOnly(['memberA', 'memberB', 'updatedBy', 'updatedAt'])
           && isValidMemberIncomeProfile(cfg.memberA)
           && isValidMemberIncomeProfile(cfg.memberB)
-          && cfg.updatedBy is string && cfg.updatedBy.size() >= 1 && cfg.updatedBy.size() <= 128
-          && cfg.updatedAt is string && cfg.updatedAt.size() >= 1 && cfg.updatedAt.size() <= 64
+          && cfg.updatedBy is string && cfg.updatedBy != '' && cfg.updatedBy.size() <= 128
+          && cfg.updatedAt is string && cfg.updatedAt != '' && cfg.updatedAt.size() <= 64
         );
     }
 
@@ -286,7 +297,7 @@ service cloud.firestore {
       return plan == null
         || (
           plan is map
-          && plan.keys().hasAll(['monthlyAmount', 'priorityGoalIds', 'updatedBy', 'updatedAt'])
+          && plan.size() == 4
           && plan.keys().hasOnly(['monthlyAmount', 'priorityGoalIds', 'updatedBy', 'updatedAt'])
           && isNonNegNumber(plan.monthlyAmount)
           && plan.priorityGoalIds is list && plan.priorityGoalIds.size() <= 50
@@ -296,12 +307,28 @@ service cloud.firestore {
         );
     }
 
+    function isValidExpenseSplitRules(rules) {
+      return rules == null
+        || (
+          rules is map
+          && rules.size() == 4
+          && rules.keys().hasOnly(['defaultRule', 'byCategory', 'updatedBy', 'updatedAt'])
+          && (rules.defaultRule in ['equal', 'income'])
+          && rules.byCategory is map
+          && rules.byCategory.size() <= 80
+          && rules.byCategory.values().hasOnly(['equal', 'income'])
+          && rules.updatedBy is string && rules.updatedBy.size() >= 1 && rules.updatedBy.size() <= 128
+          && rules.updatedAt is string && rules.updatedAt.size() >= 1 && rules.updatedAt.size() <= 64
+        );
+    }
+
     function isValidHousehold(data) {
       return data.keys().hasAll(['name', 'memberUids', 'inviteCode', 'settings', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'name', 'memberUids', 'inviteCode', 'settings', 'incomeConfig', 'habitualSavingsPlan',
+          'name', 'memberUids', 'inviteCode', 'settings', 'incomeConfig', 'expenseSplitRules', 'habitualSavingsPlan',
           'csvKeywords', 'categoryColors',
           'commonAccountPlannedCategories', 'commonAccountManualBalance',
+          'commonAccountOpeningBalance', 'savingsAccountOpeningBalance',
           'mudanzaCompleted', 'mudanzaCompletedAt', 'mudanzaCompletedBy',
           'seedPending', 'recurringSeedVersion', 'createdAt', 'updatedAt'
         ])
@@ -313,11 +340,14 @@ service cloud.firestore {
         && isValidInviteCode(data.inviteCode)
         && isValidSettings(data.settings)
         && (!('incomeConfig' in data) || isValidIncomeConfig(data.incomeConfig))
+        && (!('expenseSplitRules' in data) || isValidExpenseSplitRules(data.expenseSplitRules))
         && (!('habitualSavingsPlan' in data) || isValidHabitualSavingsPlan(data.habitualSavingsPlan))
         && (!('csvKeywords' in data) || isValidCsvKeywords(data.csvKeywords))
         && (!('categoryColors' in data) || isValidCategoryColors(data.categoryColors))
         && (!('commonAccountPlannedCategories' in data) || isValidCommonAccountPlannedCategories(data.commonAccountPlannedCategories))
         && (!('commonAccountManualBalance' in data) || isValidCommonAccountManualBalance(data.commonAccountManualBalance))
+        && (!('commonAccountOpeningBalance' in data) || isValidAccountOpeningBalance(data.commonAccountOpeningBalance))
+        && (!('savingsAccountOpeningBalance' in data) || isValidAccountOpeningBalance(data.savingsAccountOpeningBalance))
         && (!('mudanzaCompleted' in data) || data.mudanzaCompleted is bool)
         && (!('mudanzaCompletedAt' in data) || data.mudanzaCompletedAt == null || (data.mudanzaCompletedAt is string && data.mudanzaCompletedAt.size() <= 64))
         && (!('mudanzaCompletedBy' in data) || data.mudanzaCompletedBy == null || (data.mudanzaCompletedBy is string && data.mudanzaCompletedBy.size() <= 128))
@@ -325,6 +355,154 @@ service cloud.firestore {
         && (!('recurringSeedVersion' in data) || (data.recurringSeedVersion is int && data.recurringSeedVersion >= 0 && data.recurringSeedVersion <= 1000))
         && data.createdAt is timestamp
         && data.updatedAt == request.time;
+    }
+
+    function isValidHouseholdAction(hid, ex, inc, changed, isMember) {
+      return (
+        // Action 1: Update household settings, incomeConfig, or name by existing member
+        ('incomeConfig' in changed || 'settings' in changed || 'name' in changed)
+          ? (
+              isMember
+              && changed.hasOnly(['name', 'settings', 'incomeConfig', 'updatedAt'])
+              && (!('name' in changed) || (inc.name is string && inc.name.size() >= 1 && inc.name.size() <= 80))
+              && (!('settings' in changed) || isValidSettings(inc.settings))
+              && (
+                !('incomeConfig' in changed)
+                || (
+                  isValidIncomeConfig(inc.incomeConfig)
+                  && (inc.incomeConfig == null || inc.incomeConfig.updatedBy == request.auth.uid)
+                )
+              )
+            )
+        // Action 13: Update or clear Savings Account opening balance by existing member
+        : ('savingsAccountOpeningBalance' in changed)
+          ? (
+              isMember
+              && changed.hasOnly(['savingsAccountOpeningBalance', 'updatedAt'])
+              && isValidAccountOpeningBalance(inc.savingsAccountOpeningBalance)
+              && (inc.savingsAccountOpeningBalance == null || inc.savingsAccountOpeningBalance.configuredBy == request.auth.uid)
+            )
+        // Action 12: Update or clear Common Account opening balance by existing member
+        : ('commonAccountOpeningBalance' in changed)
+          ? (
+              isMember
+              && changed.hasOnly(['commonAccountOpeningBalance', 'updatedAt'])
+              && isValidAccountOpeningBalance(inc.commonAccountOpeningBalance)
+              && (inc.commonAccountOpeningBalance == null || inc.commonAccountOpeningBalance.configuredBy == request.auth.uid)
+            )
+        // Action 11: Update or clear shared household expense split rules by existing member
+        : ('expenseSplitRules' in changed)
+          ? (
+              isMember
+              && changed.hasOnly(['expenseSplitRules', 'updatedAt'])
+              && isValidExpenseSplitRules(inc.expenseSplitRules)
+              && (inc.expenseSplitRules == null || inc.expenseSplitRules.updatedBy == request.auth.uid)
+            )
+        // Action 10: Update or clear shared habitual savings plan by existing member
+        : ('habitualSavingsPlan' in changed)
+          ? (
+              isMember
+              && changed.hasOnly(['habitualSavingsPlan', 'updatedAt'])
+              && isValidHabitualSavingsPlan(inc.habitualSavingsPlan)
+              && (inc.habitualSavingsPlan == null || inc.habitualSavingsPlan.updatedBy == request.auth.uid)
+            )
+        // Action 9: Mark moving stage as completed or reopen it by existing member (shared & reversible)
+        : ('mudanzaCompleted' in changed || 'mudanzaCompletedAt' in changed || 'mudanzaCompletedBy' in changed)
+          ? (
+              isMember
+              && changed.hasOnly(['mudanzaCompleted', 'mudanzaCompletedAt', 'mudanzaCompletedBy', 'updatedAt'])
+              && ('mudanzaCompleted' in inc)
+              && inc.mudanzaCompleted is bool
+              && (
+                (
+                  inc.mudanzaCompleted == true
+                  && ('mudanzaCompletedAt' in inc)
+                  && inc.mudanzaCompletedAt is string
+                  && inc.mudanzaCompletedAt.size() >= 1
+                  && inc.mudanzaCompletedAt.size() <= 64
+                  && ('mudanzaCompletedBy' in inc)
+                  && inc.mudanzaCompletedBy == request.auth.uid
+                )
+                ||
+                (
+                  inc.mudanzaCompleted == false
+                  && (!('mudanzaCompletedAt' in inc) || inc.mudanzaCompletedAt == null)
+                  && (!('mudanzaCompletedBy' in inc) || inc.mudanzaCompletedBy == null)
+                )
+              )
+            )
+        // Action 8: Update or clear manual Common Account available balance by existing member
+        : ('commonAccountManualBalance' in changed)
+          ? (
+              isMember
+              && changed.hasOnly(['commonAccountManualBalance', 'updatedAt'])
+              && isValidCommonAccountManualBalance(inc.commonAccountManualBalance)
+              && (inc.commonAccountManualBalance == null || inc.commonAccountManualBalance.updatedBy == request.auth.uid)
+            )
+        // Action 7: Update shared Common Account planned variable categories by existing member
+        : ('commonAccountPlannedCategories' in changed)
+          ? (
+              isMember
+              && changed.hasOnly(['commonAccountPlannedCategories', 'updatedAt'])
+              && isValidCommonAccountPlannedCategories(inc.commonAccountPlannedCategories)
+            )
+        // Action 6: Update shared category color palette by existing member
+        : ('categoryColors' in changed)
+          ? (
+              isMember
+              && changed.hasOnly(['categoryColors', 'updatedAt'])
+              && isValidCategoryColors(inc.categoryColors)
+            )
+        // Action 5: Update seedPending / recurringSeedVersion after Phase B seed completion
+        : ('seedPending' in changed || 'recurringSeedVersion' in changed)
+          ? (
+              isMember
+              && changed.hasOnly(['seedPending', 'recurringSeedVersion', 'updatedAt'])
+              && (!('seedPending' in changed) || inc.seedPending is bool)
+              && (!('recurringSeedVersion' in changed) || (inc.recurringSeedVersion is int && inc.recurringSeedVersion >= 0 && inc.recurringSeedVersion <= 1000))
+            )
+        // Action 4: Update CSV category keywords by existing member
+        : ('csvKeywords' in changed)
+          ? (
+              isMember
+              && changed.hasOnly(['csvKeywords', 'updatedAt'])
+              && isValidCsvKeywords(inc.csvKeywords)
+            )
+        // Action 3: Join household as second member (max 2)
+        : ('memberUids' in changed)
+          ? (
+              !isMember
+              && changed.hasOnly(['memberUids', 'updatedAt'])
+              && ex.memberUids.size() == 1
+              && inc.memberUids is list
+              && inc.memberUids.size() == 2
+              && inc.memberUids.hasAll(ex.memberUids)
+              && (request.auth.uid in inc.memberUids)
+              && inc.memberUids[0] is string && inc.memberUids[0].size() >= 1 && inc.memberUids[0].size() <= 128
+              && inc.memberUids[1] is string && inc.memberUids[1].size() >= 1 && inc.memberUids[1].size() <= 128
+              && inc.memberUids[1] != inc.memberUids[0]
+              && exists(/databases/$(database)/documents/invites/$(ex.inviteCode))
+              && get(/databases/$(database)/documents/invites/$(ex.inviteCode)).data.householdId == hid
+              && getAfter(/databases/$(database)/documents/invites/$(ex.inviteCode)).data.memberCount == 2
+            )
+        // Action 2: Rotate invite code by existing member
+        : ('inviteCode' in changed)
+          ? (
+              isMember
+              && changed.hasOnly(['inviteCode', 'updatedAt'])
+              && isValidInviteCode(inc.inviteCode)
+              && existsAfter(/databases/$(database)/documents/invites/$(inc.inviteCode))
+              && getAfter(/databases/$(database)/documents/invites/$(inc.inviteCode)).data.householdId == hid
+            )
+        // Touch-only updatedAt update by existing member (rejects any unknown top-level key)
+        : (isMember && changed.hasOnly(['updatedAt']))
+      );
+    }
+
+    function isValidHouseholdUpdate(hid, ex, inc) {
+      return inc.createdAt == ex.createdAt
+        && inc.updatedAt == request.time
+        && isValidHouseholdAction(hid, ex, inc, inc.diff(ex).affectedKeys(), request.auth.uid in ex.memberUids);
     }
 
     function isValidMember(data) {
@@ -413,7 +591,7 @@ service cloud.firestore {
 
     function isValidRecurring(data, hid) {
       return data.keys().hasAll(['concept', 'category', 'amount', 'frequency', 'dayOfMonth', 'splitOverride', 'paidByDefault', 'active', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['concept', 'category', 'amount', 'frequency', 'dayOfMonth', 'startMonth', 'skippedMonths', 'splitOverride', 'paidByDefault', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['concept', 'category', 'amount', 'frequency', 'dayOfMonth', 'startMonth', 'skippedMonths', 'splitRule', 'splitOverride', 'paidByDefault', 'active', 'createdAt', 'updatedAt'])
         && data.concept is string && data.concept.size() >= 1 && data.concept.size() <= 120
         && isValidHouseholdExpenseCategory(data.category, hid)
         && isNonNegNumber(data.amount)
@@ -421,6 +599,7 @@ service cloud.firestore {
         && isFiniteNumber(data.dayOfMonth) && data.dayOfMonth >= 1 && data.dayOfMonth <= 31
         && (!('startMonth' in data) || data.startMonth == '' || isValidMonthKey(data.startMonth))
         && (!('skippedMonths' in data) || isValidSkippedMonths(data.skippedMonths))
+        && (!('splitRule' in data) || data.splitRule == null || (data.splitRule in ['category', 'equal', 'income']))
         && (data.splitOverride == null || (isFiniteNumber(data.splitOverride) && data.splitOverride >= 0 && data.splitOverride <= 100))
         && isHouseholdPayer(hid, data.paidByDefault)
         && data.active is bool
@@ -430,7 +609,7 @@ service cloud.firestore {
 
     function isValidTransaction(data, hid) {
       return data.keys().hasAll(['monthKey', 'concept', 'category', 'amount', 'date', 'paidBy', 'recurringId', 'splitPctA', 'isSettlement', 'settlementTo', 'isPrivate', 'createdBy', 'notes', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['monthKey', 'concept', 'category', 'amount', 'date', 'paidBy', 'recurringId', 'splitPctA', 'isSettlement', 'settlementTo', 'isPrivate', 'createdBy', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['monthKey', 'concept', 'category', 'amount', 'date', 'paidBy', 'recurringId', 'splitPctA', 'isSettlement', 'settlementTo', 'isPrivate', 'createdBy', 'notes', 'chargeConfirmed', 'createdAt', 'updatedAt'])
         && isValidMonthKey(data.monthKey)
         && data.concept is string && data.concept.size() >= 1 && data.concept.size() <= 120
         && (data.category == 'liquidacion' || isValidHouseholdExpenseCategory(data.category, hid))
@@ -445,6 +624,7 @@ service cloud.firestore {
         && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
         && (!data.isPrivate || (data.isSettlement == false && data.category != 'liquidacion' && data.settlementTo == '' && data.paidBy == data.createdBy))
         && data.notes is string && data.notes.size() <= 500
+        && (!('chargeConfirmed' in data) || data.chargeConfirmed is bool)
         && data.createdAt is timestamp
         && data.updatedAt == request.time;
     }
@@ -544,6 +724,65 @@ service cloud.firestore {
           )
         )
         && data.updatedBy is string && data.updatedBy == request.auth.uid
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAccountMovement(data, hid) {
+      return data.keys().hasAll(['account', 'kind', 'amount', 'date', 'monthKey', 'contributorUid', 'recordedByUid', 'note', 'createdAt'])
+        && data.keys().hasOnly(['account', 'kind', 'amount', 'date', 'monthKey', 'contributorOrigin', 'contributorUid', 'recordedByUid', 'note', 'createdAt'])
+        && (data.account in ['cuenta_comun', 'ahorro'])
+        && (data.kind in ['aportacion', 'retirada'])
+        && isFiniteNumber(data.amount) && data.amount > 0
+        && isValidDateStr(data.date)
+        && isValidMonthKey(data.monthKey)
+        && data.date.size() == 10 && data.date[0:7] == data.monthKey
+        && (!('contributorOrigin' in data) || (data.contributorOrigin in ['member', 'other']))
+        && (
+          (
+            (!('contributorOrigin' in data) || data.contributorOrigin == 'member')
+            && data.contributorUid is string
+            && exists(/databases/$(database)/documents/households/$(hid))
+            && (data.contributorUid in get(/databases/$(database)/documents/households/$(hid)).data.memberUids)
+          )
+          || (
+            ('contributorOrigin' in data)
+            && data.contributorOrigin == 'other'
+            && data.kind == 'aportacion'
+            && data.contributorUid == ''
+          )
+        )
+        && data.recordedByUid is string && data.recordedByUid == request.auth.uid
+        && data.note is string && data.note.size() <= 240
+        && data.createdAt == request.time;
+    }
+
+    function isValidAccountMovementUpdate(data, hid) {
+      return data.keys().hasAll(['account', 'kind', 'amount', 'date', 'monthKey', 'contributorUid', 'recordedByUid', 'note', 'createdAt', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['account', 'kind', 'amount', 'date', 'monthKey', 'contributorOrigin', 'contributorUid', 'recordedByUid', 'note', 'createdAt', 'updatedByUid', 'updatedAt'])
+        && (data.account in ['cuenta_comun', 'ahorro'])
+        && data.kind == 'aportacion'
+        && isFiniteNumber(data.amount) && data.amount > 0
+        && isValidDateStr(data.date)
+        && isValidMonthKey(data.monthKey)
+        && data.date.size() == 10 && data.date[0:7] == data.monthKey
+        && (!('contributorOrigin' in data) || (data.contributorOrigin in ['member', 'other']))
+        && (
+          (
+            (!('contributorOrigin' in data) || data.contributorOrigin == 'member')
+            && data.contributorUid is string
+            && exists(/databases/$(database)/documents/households/$(hid))
+            && (data.contributorUid in get(/databases/$(database)/documents/households/$(hid)).data.memberUids)
+          )
+          || (
+            ('contributorOrigin' in data)
+            && data.contributorOrigin == 'other'
+            && data.kind == 'aportacion'
+            && data.contributorUid == ''
+          )
+        )
+        && data.recordedByUid is string && data.recordedByUid.size() >= 1 && data.recordedByUid.size() <= 128
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+        && data.note is string && data.note.size() <= 240
         && data.updatedAt == request.time;
     }
 
@@ -742,109 +981,7 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/invites/$(incoming().inviteCode))
         && getAfter(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.householdId == hid;
 
-      allow update: if isSignedIn() && isValidId(hid) && isValidHousehold(incoming())
-        && incoming().createdAt == existing().createdAt
-        && (
-          // Action 1: Update household settings or name by existing member
-          (
-            (request.auth.uid in existing().memberUids)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'settings', 'incomeConfig', 'updatedAt'])
-            && (
-              !('incomeConfig' in incoming().diff(existing()).affectedKeys())
-              || incoming().incomeConfig == null
-              || incoming().incomeConfig.updatedBy == request.auth.uid
-            )
-          )
-          ||
-          // Action 2: Rotate invite code by existing member
-          (
-            (request.auth.uid in existing().memberUids)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['inviteCode', 'updatedAt'])
-            && existsAfter(/databases/$(database)/documents/invites/$(incoming().inviteCode))
-            && getAfter(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.householdId == hid
-          )
-          ||
-          // Action 3: Join household as second member (max 2)
-          (
-            !(request.auth.uid in existing().memberUids)
-            && existing().memberUids.size() == 1
-            && incoming().memberUids.size() == 2
-            && incoming().memberUids.hasAll(existing().memberUids)
-            && (request.auth.uid in incoming().memberUids)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
-            && exists(/databases/$(database)/documents/invites/$(existing().inviteCode))
-            && get(/databases/$(database)/documents/invites/$(existing().inviteCode)).data.householdId == hid
-            && getAfter(/databases/$(database)/documents/invites/$(existing().inviteCode)).data.memberCount == 2
-          )
-          ||
-          // Action 4: Update CSV category keywords by existing member
-          (
-            (request.auth.uid in existing().memberUids)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['csvKeywords', 'updatedAt'])
-          )
-          ||
-          // Action 5: Update seedPending / recurringSeedVersion after Phase B seed completion
-          (
-            (request.auth.uid in existing().memberUids)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['seedPending', 'recurringSeedVersion', 'updatedAt'])
-          )
-          ||
-          // Action 6: Update shared category color palette by existing member
-          (
-            (request.auth.uid in existing().memberUids)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['categoryColors', 'updatedAt'])
-          )
-          ||
-          // Action 7: Update shared Common Account planned variable categories by existing member
-          (
-            (request.auth.uid in existing().memberUids)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['commonAccountPlannedCategories', 'updatedAt'])
-          )
-          ||
-          // Action 8: Update or clear manual Common Account available balance by existing member
-          (
-            (request.auth.uid in existing().memberUids)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['commonAccountManualBalance', 'updatedAt'])
-            && (
-              incoming().commonAccountManualBalance == null
-              || incoming().commonAccountManualBalance.updatedBy == request.auth.uid
-            )
-          )
-          ||
-          // Action 9: Mark moving stage as completed or reopen it by existing member (shared & reversible)
-          (
-            (request.auth.uid in existing().memberUids)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['mudanzaCompleted', 'mudanzaCompletedAt', 'mudanzaCompletedBy', 'updatedAt'])
-            && ('mudanzaCompleted' in incoming())
-            && (
-              (
-                incoming().mudanzaCompleted == true
-                && ('mudanzaCompletedAt' in incoming())
-                && incoming().mudanzaCompletedAt is string
-                && incoming().mudanzaCompletedAt.size() >= 1
-                && incoming().mudanzaCompletedAt.size() <= 64
-                && ('mudanzaCompletedBy' in incoming())
-                && incoming().mudanzaCompletedBy == request.auth.uid
-              )
-              ||
-              (
-                incoming().mudanzaCompleted == false
-                && (!('mudanzaCompletedAt' in incoming()) || incoming().mudanzaCompletedAt == null)
-                && (!('mudanzaCompletedBy' in incoming()) || incoming().mudanzaCompletedBy == null)
-              )
-            )
-          )
-          ||
-          // Action 10: Update or clear shared habitual savings plan by existing member
-          (
-            (request.auth.uid in existing().memberUids)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['habitualSavingsPlan', 'updatedAt'])
-            && (
-              incoming().habitualSavingsPlan == null
-              || incoming().habitualSavingsPlan.updatedBy == request.auth.uid
-            )
-          )
-        );
+      allow update: if isSignedIn() && isValidId(hid) && isValidHouseholdUpdate(hid, existing(), incoming());
 
       allow delete: if false;
 
@@ -944,7 +1081,7 @@ service cloud.firestore {
           && isValidRecurring(incoming(), hid)
           && incoming().createdAt == existing().createdAt
           && (
-            incoming().diff(existing()).affectedKeys().hasOnly(['concept', 'category', 'amount', 'frequency', 'dayOfMonth', 'startMonth', 'splitOverride', 'paidByDefault', 'active', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['concept', 'category', 'amount', 'frequency', 'dayOfMonth', 'startMonth', 'splitRule', 'splitOverride', 'paidByDefault', 'active', 'updatedAt'])
             || (
               incoming().diff(existing()).affectedKeys().hasOnly(['skippedMonths', 'updatedAt'])
               && isValidSingleSkippedMonthChange(hid, existing(), incoming())
@@ -957,7 +1094,7 @@ service cloud.firestore {
       match /transactions/{txId} {
         allow get: if isValidId(hid) && isValidId(txId)
           && isHouseholdMember(hid)
-          && (!('isPrivate' in existing()) || existing().isPrivate == false || existing().createdBy == request.auth.uid);
+          && (resource == null || !('isPrivate' in existing()) || existing().isPrivate == false || existing().createdBy == request.auth.uid);
         allow list: if isValidId(hid)
           && isHouseholdMember(hid)
           && (resource.data.isPrivate == false || resource.data.createdBy == request.auth.uid);
@@ -985,12 +1122,12 @@ service cloud.firestore {
             (
               ('createdBy' in existing())
               && incoming().createdBy == existing().createdBy
-              && incoming().diff(existing()).affectedKeys().hasOnly(['monthKey', 'concept', 'category', 'amount', 'date', 'paidBy', 'splitPctA', 'isPrivate', 'notes', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['monthKey', 'concept', 'category', 'amount', 'date', 'paidBy', 'splitPctA', 'isPrivate', 'notes', 'chargeConfirmed', 'updatedAt'])
             )
             || (
               !('createdBy' in existing())
               && incoming().createdBy == request.auth.uid
-              && incoming().diff(existing()).affectedKeys().hasOnly(['monthKey', 'concept', 'category', 'amount', 'date', 'paidBy', 'splitPctA', 'isPrivate', 'createdBy', 'notes', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['monthKey', 'concept', 'category', 'amount', 'date', 'paidBy', 'splitPctA', 'isPrivate', 'createdBy', 'notes', 'chargeConfirmed', 'updatedAt'])
             )
           );
         allow delete: if isValidId(hid) && isValidId(txId)
@@ -1057,6 +1194,31 @@ service cloud.firestore {
           );
         allow update: if false;
         allow delete: if isValidId(hid) && isValidId(movId) && isHouseholdMember(hid);
+      }
+
+      // ─── /households/{hid}/accountMovements/{movId} ───────────────────────
+      match /accountMovements/{movId} {
+        allow get: if isValidId(hid) && isValidAccountMovementId(movId) && isHouseholdMember(hid);
+        allow list: if isValidId(hid) && isHouseholdMember(hid);
+        allow create: if isValidId(hid) && isValidAccountMovementId(movId)
+          && isHouseholdMember(hid)
+          && isValidAccountMovement(incoming(), hid)
+          && !isMonthClosed(hid, incoming().monthKey);
+        allow update: if isValidId(hid) && isValidAccountMovementId(movId)
+          && isHouseholdMember(hid)
+          && existing().kind == 'aportacion'
+          && isValidAccountMovementUpdate(incoming(), hid)
+          && incoming().kind == existing().kind
+          && incoming().recordedByUid == existing().recordedByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'account', 'amount', 'date', 'monthKey', 'contributorOrigin', 'contributorUid', 'note', 'updatedByUid', 'updatedAt'
+          ])
+          && !isMonthClosed(hid, existing().monthKey)
+          && !isMonthClosed(hid, incoming().monthKey);
+        allow delete: if isValidId(hid) && isValidAccountMovementId(movId)
+          && isHouseholdMember(hid)
+          && !isMonthClosed(hid, existing().monthKey);
       }
 
       // ─── /households/{hid}/savingsPlans/{monthKey} ────────────────────────
@@ -1151,7 +1313,7 @@ service cloud.firestore {
       match /shoppingCheckouts/{checkoutId} {
         allow get: if isValidId(hid) && isValidCheckoutId(checkoutId)
           && isHouseholdMember(hid)
-          && (existing().isPrivate == false || existing().createdBy == request.auth.uid);
+          && (resource == null || existing().isPrivate == false || existing().createdBy == request.auth.uid);
         allow list: if isValidId(hid)
           && isHouseholdMember(hid)
           && (resource.data.isPrivate == false || resource.data.createdBy == request.auth.uid);

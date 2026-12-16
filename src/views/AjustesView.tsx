@@ -22,6 +22,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { CategoryManagerSection } from '../components/ajustes/CategoryManagerSection';
 import { DetailedIncomeEditor } from '../components/ajustes/DetailedIncomeEditor';
+import { ExpenseSplitRulesSection } from '../components/ajustes/ExpenseSplitRulesSection';
 import { CategoryColorModal } from '../components/mensual/CategoryColorModal';
 import { useNido } from '../context/NidoContext';
 import {
@@ -689,6 +690,17 @@ export const AjustesView: React.FC = () => {
           >
             {savingSplit ? 'Guardando...' : 'Guardar reparto'}
           </button>
+
+          <ExpenseSplitRulesSection
+            household={household}
+            householdId={householdId}
+            currentUserProfile={currentUserProfile}
+            categoryRegistry={categoryRegistry}
+            nameA={nameA}
+            nameB={nameB}
+            repo={repo}
+            showToast={showToast}
+          />
         </section>
 
         {/* Preferences + Household Invite */}

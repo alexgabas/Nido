@@ -1,12 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpCircle,
+  Calculator,
   CalendarClock,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Clock,
   Info,
   Landmark,
   Lock,
@@ -15,84 +16,170 @@ import {
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
+import {
+  resolveAccountMovementOrigin,
+  type CommonAccountBalanceResult,
+} from '../../domain/accountBalances';
 import { computeCommonAccountRadar } from '../../domain/commonAccountRadar';
 import { formatDateES, formatEUR, getTodayLocalISO } from '../../domain/finance';
 import { useNido } from '../../context/NidoContext';
+import { AccountBalanceCheckPanel } from '../AccountBalanceCheckPanel';
+import { AccountContributionDeleteConfirm } from '../AccountContributionDeleteConfirm';
 import { CategoryTag } from '../CategoryTag';
-import type {
-  CommonAccountManualBalance,
-  MonthlyBudget,
-  RecurringExpense,
-  Transaction,
-  UiMode,
+import { CommonAccountBreakdownList } from './CommonAccountBreakdownList';
+import {
+  COMMON_ACCOUNT_ID,
+  type AccountMovement,
+  type AccountSameDayPolicy,
+  type CommonAccountManualBalance,
+  type MonthlyBudget,
+  type RecurringExpense,
+  type Transaction,
+  type UiMode,
 } from '../../types/nido';
 
 interface CommonAccountRadarCardProps {
   monthKey: string;
   transactions: Transaction[];
+  allTransactions: Transaction[];
+  accountMovements: AccountMovement[];
   recurring: RecurringExpense[];
   budget: MonthlyBudget | null;
   uiMode: UiMode;
   isClosed: boolean;
+  closedMonthKeys: ReadonlySet<string>;
   effectiveSplitPctA: number;
   shortNameA: string;
   shortNameB: string;
   hasPartner: boolean;
   plannedCategoryIds: string[];
-  manualBalance: CommonAccountManualBalance | null;
+  accountBalance: CommonAccountBalanceResult;
+  legacyManualBalanceSuggestion: CommonAccountManualBalance | null;
   memberLabel: (uid: string) => string;
   onSavePlannedCategories: (categoryIds: string[]) => Promise<void>;
-  onSaveManualBalance: (balance: { amount: number; referenceDate: string } | null) => Promise<void>;
+  onSaveOpeningBalance: (
+    opening: { amount: number; referenceDate: string; sameDayPolicy: AccountSameDayPolicy } | null
+  ) => Promise<void>;
+  onEditAccountMovement: (movement: AccountMovement) => void;
+  onDeleteAccountMovement: (movementId: string) => Promise<void>;
+  onConfirmTransactionCharge: (tx: Transaction) => Promise<void>;
+  onOpenContributionModal: () => void;
   onOpenBudgetEditor?: () => void;
   onScrollToTemplates?: () => void;
+  onOpenSimulator?: () => void;
+  focusLedgerMovementId?: string | null;
+  onClearFocusLedgerMovementId?: () => void;
 }
 
 export const CommonAccountRadarCard: React.FC<CommonAccountRadarCardProps> = ({
   monthKey,
   transactions,
+  allTransactions,
+  accountMovements,
   recurring,
   budget,
   uiMode,
   isClosed,
+  closedMonthKeys,
   effectiveSplitPctA,
   shortNameA,
   shortNameB,
   hasPartner,
   plannedCategoryIds,
-  manualBalance,
+  accountBalance,
+  legacyManualBalanceSuggestion,
   memberLabel,
   onSavePlannedCategories,
-  onSaveManualBalance,
+  onSaveOpeningBalance,
+  onEditAccountMovement,
+  onDeleteAccountMovement,
+  onConfirmTransactionCharge,
+  onOpenContributionModal,
   onOpenBudgetEditor,
   onScrollToTemplates,
+  onOpenSimulator,
+  focusLedgerMovementId,
+  onClearFocusLedgerMovementId,
 }) => {
-  const { categoryRegistry } = useNido();
+  const { household, categoryRegistry } = useNido();
   const todayISO = getTodayLocalISO();
 
-  // Panel de edición de saldo manual disponible
-  const [balanceEditorOpen, setBalanceEditorOpen] = useState(false);
-  const [balanceAmountInput, setBalanceAmountInput] = useState('');
-  const [balanceDateInput, setBalanceDateInput] = useState(todayISO);
-  const [savingBalance, setSavingBalance] = useState(false);
-  const [balanceFormError, setBalanceFormError] = useState<string | null>(null);
+  // Panel de configuración inicial del saldo de Cuenta común
+  const [openingEditorOpen, setOpeningEditorOpen] = useState(false);
+  const [openingAmountInput, setOpeningAmountInput] = useState('');
+  const [openingDateInput, setOpeningDateInput] = useState(todayISO);
+  const [openingSameDayPolicy, setOpeningSameDayPolicy] =
+    useState<AccountSameDayPolicy>('included_in_opening');
+  const [usedLegacySuggestion, setUsedLegacySuggestion] = useState(false);
+  const [savingOpening, setSavingOpening] = useState(false);
+  const [openingFormError, setOpeningFormError] = useState<string | null>(null);
 
   // Panel de selección de categorías variables financiadas desde Cuenta común
   const [categoriesPanelOpen, setCategoriesPanelOpen] = useState(false);
   const [savingCategories, setSavingCategories] = useState(false);
   const [categoriesError, setCategoriesError] = useState<string | null>(null);
 
-  // Paneles colapsables informativos
+  // Paneles colapsables
   const [showSplitInfo, setShowSplitInfo] = useState(false);
-  const [showSimpleDetails, setShowSimpleDetails] = useState(false);
+  const [showSimpleBreakdown, setShowSimpleBreakdown] = useState(false);
+  const [showAdvancedBreakdown, setShowAdvancedBreakdown] = useState(true);
+  const [showLedger, setShowLedger] = useState(false);
+  const [highlightedLedgerId, setHighlightedLedgerId] = useState<string | null>(null);
+  const [pendingDeleteMovement, setPendingDeleteMovement] = useState<AccountMovement | null>(null);
+  const [confirmingTxId, setConfirmingTxId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!focusLedgerMovementId) return;
+    setShowLedger(true);
+    if (focusLedgerMovementId !== '__open_ledger__') {
+      setHighlightedLedgerId(focusLedgerMovementId);
+    }
+    onClearFocusLedgerMovementId?.();
+  }, [focusLedgerMovementId, onClearFocusLedgerMovementId]);
+
+  useEffect(() => {
+    if (!highlightedLedgerId) return;
+    const timer = window.setTimeout(() => setHighlightedLedgerId(null), 6500);
+    return () => window.clearTimeout(timer);
+  }, [highlightedLedgerId]);
+
+  const accountMovementsById = useMemo(() => {
+    const map = new Map<string, AccountMovement>();
+    for (const m of accountMovements) map.set(m.id, m);
+    return map;
+  }, [accountMovements]);
+
+  const earlierCommonContributions = useMemo(() => {
+    const includedIds = new Set(
+      accountBalance.ledgerItems
+        .filter((it) => it.source === 'account_movement')
+        .map((it) => it.id)
+    );
+    return accountMovements
+      .filter(
+        (m) =>
+          m.account === COMMON_ACCOUNT_ID &&
+          m.kind === 'aportacion' &&
+          !includedIds.has(m.id)
+      )
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }, [accountMovements, accountBalance.ledgerItems]);
+
+  const totalVisibleMovementsCount =
+    (accountBalance.isConfigured ? accountBalance.ledgerItems.length : 0) +
+    earlierCommonContributions.length;
 
   const radar = useMemo(
     () =>
       computeCommonAccountRadar(monthKey, transactions, recurring, effectiveSplitPctA, {
         todayISO,
-        manualBalance,
+        manualBalance: null,
         budget,
         plannedCommonCategoryIds: plannedCategoryIds,
         categoryRegistry,
+        expenseSplitRules: household?.expenseSplitRules ?? null,
+        settings: household?.settings ?? null,
+        incomeConfig: household?.incomeConfig ?? null,
       }),
     [
       monthKey,
@@ -100,10 +187,12 @@ export const CommonAccountRadarCard: React.FC<CommonAccountRadarCardProps> = ({
       recurring,
       effectiveSplitPctA,
       todayISO,
-      manualBalance,
       budget,
       plannedCategoryIds,
       categoryRegistry,
+      household?.expenseSplitRules,
+      household?.settings,
+      household?.incomeConfig,
     ]
   );
 
@@ -132,60 +221,84 @@ export const CommonAccountRadarCard: React.FC<CommonAccountRadarCardProps> = ({
     }));
   }, [categoryRegistry, plannedCategoryIds, budget]);
 
-  const openBalanceEditor = () => {
-    if (isClosed) return;
-    setBalanceFormError(null);
-    if (manualBalance) {
-      setBalanceAmountInput(String(manualBalance.amount).replace('.', ','));
-      setBalanceDateInput(manualBalance.referenceDate);
+  const openOpeningEditor = () => {
+    setOpeningFormError(null);
+    if (accountBalance.openingBalance) {
+      setOpeningAmountInput(String(accountBalance.openingBalance.amount).replace('.', ','));
+      setOpeningDateInput(accountBalance.openingBalance.referenceDate);
+      setOpeningSameDayPolicy(accountBalance.openingBalance.sameDayPolicy);
+      setUsedLegacySuggestion(false);
+    } else if (legacyManualBalanceSuggestion) {
+      setOpeningAmountInput(String(legacyManualBalanceSuggestion.amount).replace('.', ','));
+      setOpeningDateInput(legacyManualBalanceSuggestion.referenceDate || todayISO);
+      setOpeningSameDayPolicy('included_in_opening');
+      setUsedLegacySuggestion(true);
     } else {
-      setBalanceAmountInput('');
-      setBalanceDateInput(todayISO);
+      setOpeningAmountInput('');
+      setOpeningDateInput(todayISO);
+      setOpeningSameDayPolicy('included_in_opening');
+      setUsedLegacySuggestion(false);
     }
-    setBalanceEditorOpen(true);
+    setOpeningEditorOpen(true);
   };
 
-  const handleSaveBalanceSubmit = async (e: React.FormEvent) => {
+  const handleSaveOpeningSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isClosed) return;
-    const trimmed = balanceAmountInput.trim().replace(/\s+/g, '').replace(',', '.');
+    const trimmed = openingAmountInput.trim().replace(/\s+/g, '').replace(',', '.');
     const parsed = Number(trimmed);
     if (trimmed === '' || !Number.isFinite(parsed) || parsed < 0) {
-      setBalanceFormError('Introduce un importe válido igual o mayor que 0 €.');
+      setOpeningFormError('Introduce un importe válido igual o mayor que 0 €.');
       return;
     }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(balanceDateInput)) {
-      setBalanceFormError('Selecciona una fecha de referencia válida.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(openingDateInput)) {
+      setOpeningFormError('Selecciona una fecha de referencia válida.');
       return;
     }
-    setSavingBalance(true);
-    setBalanceFormError(null);
+    setSavingOpening(true);
+    setOpeningFormError(null);
     try {
-      await onSaveManualBalance({ amount: parsed, referenceDate: balanceDateInput });
-      setBalanceEditorOpen(false);
+      await onSaveOpeningBalance({
+        amount: Math.round(parsed * 100) / 100,
+        referenceDate: openingDateInput,
+        sameDayPolicy: openingSameDayPolicy,
+      });
+      setOpeningEditorOpen(false);
     } catch (err) {
-      setBalanceFormError(
-        err instanceof Error ? err.message : 'No se pudo guardar el saldo disponible.'
+      setOpeningFormError(
+        err instanceof Error ? err.message : 'No se pudo guardar el saldo inicial.'
       );
     } finally {
-      setSavingBalance(false);
+      setSavingOpening(false);
     }
   };
 
-  const handleClearManualBalance = async () => {
-    if (isClosed) return;
-    setSavingBalance(true);
-    setBalanceFormError(null);
+  const handleClearOpeningBalance = async () => {
+    setSavingOpening(true);
+    setOpeningFormError(null);
     try {
-      await onSaveManualBalance(null);
-      setBalanceEditorOpen(false);
-      setBalanceAmountInput('');
+      await onSaveOpeningBalance(null);
+      setOpeningEditorOpen(false);
+      setOpeningAmountInput('');
     } catch (err) {
-      setBalanceFormError(
-        err instanceof Error ? err.message : 'No se pudo quitar el saldo disponible.'
+      setOpeningFormError(
+        err instanceof Error ? err.message : 'No se pudo quitar la configuración inicial.'
       );
     } finally {
-      setSavingBalance(false);
+      setSavingOpening(false);
+    }
+  };
+
+  const handleConfirmDeleteMovement = async (movementId: string) => {
+    await onDeleteAccountMovement(movementId);
+  };
+
+  const handleConfirmCharge = async (tx: Transaction) => {
+    if (confirmingTxId || closedMonthKeys.has(tx.monthKey)) return;
+    setConfirmingTxId(tx.id);
+    try {
+      await onConfirmTransactionCharge(tx);
+    } finally {
+      setConfirmingTxId(null);
     }
   };
 
@@ -216,65 +329,126 @@ export const CommonAccountRadarCard: React.FC<CommonAccountRadarCardProps> = ({
 
   const splitPctB = Math.round((100 - radar.defaultSplitPctA) * 10) / 10;
 
-  // Formulario reutilizable para editar o quitar saldo manual disponible (con fecha de referencia)
-  const manualBalanceEditorForm = (
+  // Formulario de configuración inicial explícita de Cuenta común
+  const openingBalanceEditorForm = (
     <form
-      onSubmit={(e) => void handleSaveBalanceSubmit(e)}
-      className="rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-3.5 space-y-3"
+      onSubmit={(e) => void handleSaveOpeningSubmit(e)}
+      data-testid="common-opening-balance-form"
+      className="rounded-xl bg-slate-50 dark:bg-slate-900/75 border border-slate-200 dark:border-slate-800 p-4 space-y-3"
     >
+      <div className="space-y-0.5">
+        <p className="text-xs font-bold text-[#0F1F24] dark:text-[#F0F5F6]">
+          {accountBalance.isConfigured
+            ? 'Ajustar saldo de partida de Cuenta común'
+            : 'Configurar saldo de partida de Cuenta común'}
+        </p>
+        <p className="text-[11px] text-slate-600 dark:text-slate-300">
+          A partir de este punto, Nido calculará el saldo registrado sumando aportaciones y restando
+          gastos cargados de Cuenta común (sin modificar el histórico ni meses cerrados).
+        </p>
+      </div>
+
+      {usedLegacySuggestion && legacyManualBalanceSuggestion && (
+        <div className="rounded-lg bg-[#0E5A64]/8 dark:bg-[#2AA1AE]/15 border border-[#0E5A64]/25 px-3 py-2 text-[11px] text-[#0E5A64] dark:text-[#5EEAD4]">
+          Sugerencia precargada desde tu saldo manual anterior (
+          <strong>{formatEUR(legacyManualBalanceSuggestion.amount)}</strong> del{' '}
+          {formatDateES(legacyManualBalanceSuggestion.referenceDate)}). Revisa el importe y la fecha
+          antes de confirmar.
+        </div>
+      )}
+
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <label className="block space-y-1">
           <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-            Saldo disponible de Cuenta común (€)
+            Saldo de partida (€)
           </span>
           <input
             type="text"
             inputMode="decimal"
-            value={balanceAmountInput}
-            onChange={(e) => setBalanceAmountInput(e.target.value)}
-            placeholder="Ej. 450,00"
+            data-testid="common-opening-amount-input"
+            value={openingAmountInput}
+            onChange={(e) => setOpeningAmountInput(e.target.value)}
+            placeholder="Ej. 850,00"
             className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1417] text-sm font-semibold tabular-nums"
           />
         </label>
         <label className="block space-y-1">
           <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-            Fecha de referencia del saldo
+            Fecha de referencia
           </span>
           <input
             type="date"
-            value={balanceDateInput}
-            onChange={(e) => setBalanceDateInput(e.target.value)}
+            data-testid="common-opening-date-input"
+            value={openingDateInput}
+            onChange={(e) => setOpeningDateInput(e.target.value)}
             className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1417] text-sm font-semibold"
           />
         </label>
       </div>
-      {balanceFormError && (
+
+      <fieldset className="space-y-1.5">
+        <legend className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+          ¿Qué ocurre con los movimientos del mismo día ({formatDateES(openingDateInput)})?
+        </legend>
+        <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#132025] cursor-pointer text-xs">
+          <input
+            type="radio"
+            name="common-same-day-policy"
+            data-testid="common-policy-included"
+            checked={openingSameDayPolicy === 'included_in_opening'}
+            onChange={() => setOpeningSameDayPolicy('included_in_opening')}
+            className="mt-0.5"
+          />
+          <span>
+            <strong>Ya están incluidos en este saldo</strong> — solo se sumarán o restarán los
+            movimientos con fecha posterior al {formatDateES(openingDateInput)}.
+          </span>
+        </label>
+        <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#132025] cursor-pointer text-xs">
+          <input
+            type="radio"
+            name="common-same-day-policy"
+            data-testid="common-policy-count-after"
+            checked={openingSameDayPolicy === 'count_after_opening'}
+            onChange={() => setOpeningSameDayPolicy('count_after_opening')}
+            className="mt-0.5"
+          />
+          <span>
+            <strong>Es el saldo al empezar ese día</strong> — también cuentan las aportaciones y
+            gastos registrados el {formatDateES(openingDateInput)}.
+          </span>
+        </label>
+      </fieldset>
+
+      {openingFormError && (
         <p className="text-xs font-semibold text-[#B42318] dark:text-[#FCA5A5]">
-          {balanceFormError}
+          {openingFormError}
         </p>
       )}
+
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="submit"
-          disabled={savingBalance}
+          data-testid="common-opening-save-btn"
+          disabled={savingOpening}
           className="min-h-[44px] px-4 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs font-semibold disabled:opacity-50"
         >
-          {savingBalance ? 'Guardando...' : 'Guardar saldo'}
+          {savingOpening ? 'Guardando...' : 'Confirmar saldo de partida'}
         </button>
-        {manualBalance && (
+        {accountBalance.isConfigured && (
           <button
             type="button"
-            disabled={savingBalance}
-            onClick={() => void handleClearManualBalance()}
+            disabled={savingOpening}
+            onClick={() => void handleClearOpeningBalance()}
             className="min-h-[44px] px-3.5 rounded-xl border border-red-200 dark:border-red-900/60 text-xs font-semibold text-[#B42318] dark:text-[#FCA5A5] hover:bg-red-50 dark:hover:bg-red-950/30 inline-flex items-center gap-1.5"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span>Quitar saldo</span>
+            <span>Desactivar seguimiento</span>
           </button>
         )}
         <button
           type="button"
-          onClick={() => setBalanceEditorOpen(false)}
+          onClick={() => setOpeningEditorOpen(false)}
           className="min-h-[44px] px-3 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800"
         >
           Cancelar
@@ -283,158 +457,471 @@ export const CommonAccountRadarCard: React.FC<CommonAccountRadarCardProps> = ({
     </form>
   );
 
-  // Bloque de estado del saldo manual (compartido entre Sencillo y Avanzado)
-  const manualBalanceStatusBlock = (
-    <div className="rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
-      <div className="flex flex-wrap items-start justify-between gap-2">
+  // Bloque unificado de Saldo registrado en Nido (single source of truth)
+  const registeredBalanceBlock = (
+    <div
+      data-testid="common-account-balance-block"
+      className="rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 p-4 space-y-3"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-0.5 min-w-0">
-          <p className="text-xs font-bold text-[#0F1F24] dark:text-[#F0F5F6]">
-            {radar.manualBalance
-              ? `Saldo disponible de Cuenta común: ${formatEUR(radar.manualBalance.amount)}`
-              : 'Saldo disponible de Cuenta común (opcional)'}
+          <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            Saldo registrado en Nido · Cuenta común
           </p>
-          {radar.manualBalance ? (
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Referencia: {formatDateES(radar.manualBalance.referenceDate)}
-              {radar.manualBalance.updatedBy
-                ? ` · Actualizado por ${memberLabel(radar.manualBalance.updatedBy)}`
-                : ''}
-            </p>
+          {accountBalance.isConfigured && accountBalance.registeredBalance !== null ? (
+            <>
+              <p
+                data-testid="common-registered-balance-value"
+                className={`font-display text-2xl sm:text-3xl font-bold tabular-nums ${
+                  accountBalance.registeredBalance < 0
+                    ? 'text-[#B42318] dark:text-[#FCA5A5]'
+                    : 'text-[#0E5A64] dark:text-[#5EEAD4]'
+                }`}
+              >
+                {formatEUR(accountBalance.registeredBalance)}
+              </p>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                Desde {formatDateES(accountBalance.openingBalance!.referenceDate)} (
+                {accountBalance.openingBalance!.sameDayPolicy === 'included_in_opening'
+                  ? 'movimientos de ese día ya incluidos'
+                  : 'cuentan los movimientos desde ese mismo día'}
+                ). No es el saldo en vivo del banco.
+              </p>
+            </>
           ) : (
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Importe previsto que debéis tener disponible desde hoy:{' '}
-              <strong className="tabular-nums text-[#0F1F24] dark:text-[#F0F5F6]">
-                {formatEUR(radar.requiredAvailableTotal)}
-              </strong>
-            </p>
+            <>
+              <p
+                data-testid="common-balance-unconfigured"
+                className="text-sm font-bold text-[#0F1F24] dark:text-[#F0F5F6]"
+              >
+                Saldo de partida sin configurar
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                Configura el saldo inicial y su fecha para calcular el saldo registrado (Nido no
+                asume 0 € como saldo del banco).
+              </p>
+            </>
           )}
         </div>
 
-        {!isClosed && !balanceEditorOpen && (
-          <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            data-testid="common-radar-record-contribution-btn"
+            onClick={onOpenContributionModal}
+            className="min-h-[44px] px-3.5 rounded-xl bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+          >
+            <ArrowUpCircle className="w-4 h-4 shrink-0" />
+            <span>Registrar aportación</span>
+          </button>
+          {!openingEditorOpen && (
             <button
               type="button"
-              onClick={openBalanceEditor}
+              data-testid="common-configure-opening-btn"
+              onClick={openOpeningEditor}
               className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#132025] text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:bg-[#0E5A64]/5 inline-flex items-center gap-1.5"
             >
               <Pencil className="w-3.5 h-3.5" />
-              <span>{radar.manualBalance ? 'Actualizar' : 'Indicar saldo'}</span>
+              <span>
+                {accountBalance.isConfigured ? 'Ajustar partida' : 'Configurar saldo inicial'}
+              </span>
             </button>
-            {radar.manualBalance && (
-              <button
-                type="button"
-                disabled={savingBalance}
-                onClick={() => void handleClearManualBalance()}
-                aria-label="Quitar saldo disponible"
-                className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#132025] text-slate-500 hover:text-[#B42318] flex items-center justify-center"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
-      {radar.manualBalance && radar.isBalanceOutdatedMonth && (
-        <div className="rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 px-3 py-2 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2">
-          <Clock className="w-4 h-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
-          <p>
-            El saldo guardado corresponde a otra fecha ({formatDateES(radar.manualBalance.referenceDate)}
-            ). Para comparar este mes sin datos engañosos, actualiza el saldo a una fecha de este mes
-            o usa el importe previsto ({formatEUR(radar.requiredAvailableTotal)}).
+      {/* Aportado este mes vs Aportación prevista (siempre visible, aunque no haya saldo de partida) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+        <div className="rounded-xl bg-white dark:bg-[#132025] border border-slate-200/80 dark:border-slate-800 p-3 space-y-0.5">
+          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+            Aportado este mes (Cuenta común)
           </p>
-        </div>
-      )}
-
-      {radar.manualBalance && !radar.isBalanceOutdatedMonth && radar.isBalanceStale && (
-        <div className="rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 px-3 py-2 text-[11px] text-amber-950 dark:text-amber-200 flex items-start gap-2">
-          <Clock className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
-          <p>
-            Saldo con fecha {formatDateES(radar.manualBalance.referenceDate)}
-            {radar.balanceAgeDays !== null && radar.balanceAgeDays > 0
-              ? ` (hace ${radar.balanceAgeDays} días)`
-              : ''}
-            . Actualízalo si ha habido movimientos recientes en el banco.
+          <p
+            data-testid="common-monthly-contributed-total"
+            className="font-display text-lg font-bold tabular-nums text-[#15803D] dark:text-[#4ADE80]"
+          >
+            {formatEUR(accountBalance.monthlyContributedTotal)}
           </p>
-        </div>
-      )}
-
-      {radar.balanceStatus === 'shortfall' && (
-        <div className="rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 p-3 space-y-1">
-          <p className="text-xs font-bold text-[#B42318] dark:text-[#FCA5A5] flex items-center gap-1.5">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>
-              Faltarían aproximadamente {formatEUR(radar.shortfallAmount)} para cubrir lo previsto
-              desde el {formatDateES(radar.referenceDate)} ({formatEUR(radar.requiredAvailableTotal)})
-            </span>
-          </p>
-          {hasPartner && radar.shortfallAmount > 0 && (
-            <p className="text-xs text-slate-700 dark:text-slate-300 tabular-nums">
-              Aportación orientativa para cubrir esa diferencia:{' '}
-              <strong>
-                {shortNameA} {formatEUR(radar.shortfallShareA)}
-              </strong>{' '}
-              ·{' '}
-              <strong>
-                {shortNameB} {formatEUR(radar.shortfallShareB)}
-              </strong>
+          {hasPartner ? (
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+              {shortNameA}: <strong>{formatEUR(accountBalance.monthlyContributedA)}</strong> ·{' '}
+              {shortNameB}: <strong>{formatEUR(accountBalance.monthlyContributedB)}</strong>
             </p>
+          ) : (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Transferencias anotadas en {monthKey}
+            </p>
+          )}
+          {accountBalance.monthlyOtherInflowsTotal > 0 && (
+            <p
+              data-testid="common-monthly-other-inflows"
+              className="text-[11px] font-semibold text-[#0E5A64] dark:text-[#5EEAD4] tabular-nums pt-0.5"
+            >
+              Ingresos de otros: <strong>{formatEUR(accountBalance.monthlyOtherInflowsTotal)}</strong>{' '}
+              (aparte)
+            </p>
+          )}
+        </div>
+
+        <div className="rounded-xl bg-white dark:bg-[#132025] border border-slate-200/80 dark:border-slate-800 p-3 space-y-0.5">
+          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+            Aportación prevista este mes
+          </p>
+          <p className="font-display text-lg font-bold tabular-nums text-[#0F1F24] dark:text-[#F0F5F6]">
+            {formatEUR(radar.totalMonthlyNeed)}
+          </p>
+          {hasPartner && radar.totalMonthlyNeed > 0 ? (
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+              {shortNameA}: <strong>{formatEUR(radar.monthlyShareA)}</strong> · {shortNameB}:{' '}
+              <strong>{formatEUR(radar.monthlyShareB)}</strong>
+            </p>
+          ) : (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Según gastos, recibos y margen variable
+            </p>
+          )}
+        </div>
+      </div>
+
+      {/* Fórmula resumida desde la fecha de referencia */}
+      {accountBalance.isConfigured && accountBalance.openingBalance && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600 dark:text-slate-300 tabular-nums pt-1 border-t border-slate-200/70 dark:border-slate-800">
+          <span>
+            Partida: <strong>{formatEUR(accountBalance.openingBalance.amount)}</strong>
+          </span>
+          <span className="text-[#15803D] dark:text-[#4ADE80]">
+            + Entradas: <strong>{formatEUR(accountBalance.confirmedInflowsTotal)}</strong>
+          </span>
+          <span className="text-[#B42318] dark:text-[#FCA5A5]">
+            − Gastos cargados: <strong>{formatEUR(accountBalance.chargedOutflowsTotal)}</strong> (
+            {accountBalance.chargedOutflowsCount})
+          </span>
+          {accountBalance.confirmedWithdrawalsTotal > 0 && (
+            <span className="text-[#B42318] dark:text-[#FCA5A5]">
+              − Retiradas: <strong>{formatEUR(accountBalance.confirmedWithdrawalsTotal)}</strong>
+            </span>
           )}
         </div>
       )}
 
-      {radar.balanceStatus === 'covered' && (
-        <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60 p-3 flex items-start gap-2 text-xs text-emerald-900 dark:text-emerald-200">
-          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#15803D] dark:text-[#4ADE80]" />
-          <p>
-            Saldo suficiente para las previsiones desde el {formatDateES(radar.referenceDate)} (
-            {formatEUR(radar.requiredAvailableTotal)}). Margen estimado:{' '}
-            <strong className="tabular-nums">{formatEUR(radar.marginAmount)}</strong>.
-          </p>
+      {/* Recibos programados pendientes de confirmar cargo */}
+      {accountBalance.unconfirmedRecurringOutflows.length > 0 && (
+        <div
+          data-testid="common-unconfirmed-recurring-block"
+          className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 p-3 space-y-2 text-xs text-amber-950 dark:text-amber-200"
+        >
+          <div className="space-y-0.5">
+            <p className="font-bold flex items-center gap-1.5">
+              <CalendarClock className="w-4 h-4 shrink-0" />
+              <span>
+                Recibos programados sin confirmar cargo ({accountBalance.unconfirmedRecurringOutflows.length}{' '}
+                · {formatEUR(accountBalance.unconfirmedRecurringOutflowsTotal)})
+              </span>
+            </p>
+            <p className="text-[11px] opacity-90">
+              No se descuentan del saldo automáticamente al llegar su fecha. Pulsa «Confirmar
+              cargo» cuando ya se hayan cobrado en el banco.
+            </p>
+          </div>
+          <ul className="space-y-1.5">
+            {accountBalance.unconfirmedRecurringOutflows.map((tx) => {
+              const txClosed = closedMonthKeys.has(tx.monthKey);
+              const isDue = tx.date <= todayISO;
+              return (
+                <li
+                  key={tx.id}
+                  data-testid={`radar-unconfirmed-row-${tx.id}`}
+                  className={`rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 border ${
+                    highlightedLedgerId === tx.id
+                      ? 'bg-[#0E5A64]/12 dark:bg-[#2AA1AE]/25 border-[#0E5A64] ring-1 ring-[#0E5A64]/45'
+                      : 'bg-white/85 dark:bg-[#132025] border-amber-200/80 dark:border-amber-800/50'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[#0F1F24] dark:text-[#F0F5F6] truncate">
+                      {tx.concept}
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                      {formatDateES(tx.date)} · <strong>{formatEUR(tx.amount)}</strong> ·{' '}
+                      {isDue ? 'Fecha alcanzada · pendiente de confirmar' : 'Programado'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid={`confirm-charge-radar-${tx.id}`}
+                    disabled={txClosed || confirmingTxId === tx.id}
+                    onClick={() => void handleConfirmCharge(tx)}
+                    className="min-h-[40px] px-3 rounded-lg bg-[#0E5A64] hover:bg-[#0A464E] text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 shrink-0"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>
+                      {txClosed
+                        ? 'Mes cerrado'
+                        : confirmingTxId === tx.id
+                          ? 'Confirmando...'
+                          : 'Confirmar cargo'}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
         </div>
       )}
 
-      {radar.manualBalance &&
-        !radar.isBalanceOutdatedMonth &&
-        radar.unregisteredBeforeRefItems.length > 0 && (
-          <div className="rounded-lg bg-amber-50/90 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/50 p-2.5 text-[11px] text-amber-950 dark:text-amber-200 space-y-1">
-            <p className="font-semibold">
-              Hay {radar.unregisteredBeforeRefItems.length}{' '}
-              {radar.unregisteredBeforeRefItems.length === 1
-                ? 'cargo previsto con fecha anterior al saldo'
-                : 'cargos previstos con fecha anterior al saldo'}{' '}
-              ({formatEUR(radar.unregisteredBeforeRefTotal)}) aún sin registrar:
-            </p>
-            <p>
-              {radar.unregisteredBeforeRefItems
-                .map((it) => `${it.concept} (${formatDateES(it.dueDate)}, ${formatEUR(it.amount)})`)
-                .join(' · ')}
-              . Si aún no se han cobrado en el banco, súmalos al importe necesario.
-            </p>
-          </div>
-        )}
+      {accountBalance.isConfigured && accountBalance.futureRegisteredOutflows.length > 0 && (
+        <div
+          data-testid="common-future-outflows-notice"
+          className="rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 px-3 py-2 text-[11px] text-amber-950 dark:text-amber-200"
+        >
+          Hay {accountBalance.futureRegisteredOutflows.length}{' '}
+          {accountBalance.futureRegisteredOutflows.length === 1
+            ? 'gasto con fecha futura'
+            : 'gastos con fecha futura'}{' '}
+          en Cuenta común ({formatEUR(accountBalance.futureRegisteredOutflowsTotal)}) que todavía no
+          se restan del saldo hasta su fecha de cargo.
+        </div>
+      )}
 
-      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-        {radar.manualBalance
-          ? `No se vuelven a restar los gastos registrados hasta el ${formatDateES(radar.referenceDate)}. Como Nido no consulta el banco, comprueba si algún movimiento reciente aún no se ha cargado en la cuenta. El ahorro y las huchas no se suman aquí.`
-          : 'Sin saldo introducido mostramos el importe previsto que debéis tener disponible. El ahorro y las huchas nunca se cuentan como dinero disponible en la Cuenta común.'}
-      </p>
+      {/* Herramienta de solo lectura «Comprobar saldo» + acceso al detalle de movimientos (Sencillo y Avanzado) */}
+      <div className="pt-1 flex flex-wrap items-center gap-2">
+        <AccountBalanceCheckPanel
+          account={COMMON_ACCOUNT_ID}
+          openingBalance={accountBalance.openingBalance}
+          accountMovements={accountMovements}
+          transactions={allTransactions}
+          ledgerCount={accountBalance.ledgerItems.length}
+          onOpenMovementsLedger={() => setShowLedger(true)}
+          uiMode={uiMode}
+          testIdPrefix="common"
+        />
+
+        {(accountBalance.isConfigured || earlierCommonContributions.length > 0) && (
+          <button
+            type="button"
+            data-testid="common-toggle-ledger-btn"
+            aria-expanded={showLedger}
+            onClick={() => setShowLedger((v) => !v)}
+            className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#132025] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+          >
+            <span>
+              {showLedger
+                ? 'Ocultar movimientos del saldo'
+                : accountBalance.isConfigured
+                  ? `Ver movimientos del saldo (${totalVisibleMovementsCount})`
+                  : `Ver aportaciones registradas (${earlierCommonContributions.length})`}
+            </span>
+            {showLedger ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
+        )}
+      </div>
+
+      {/* Detalle de movimientos del saldo */}
+      {(accountBalance.isConfigured || earlierCommonContributions.length > 0) && showLedger && (
+        <div
+          data-testid="common-balance-ledger"
+          className="rounded-xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 overflow-hidden"
+        >
+          {accountBalance.isConfigured &&
+            (accountBalance.ledgerItems.length === 0 ? (
+              <p className="p-3 text-xs text-slate-500 dark:text-slate-400">
+                Sin entradas ni salidas cargadas desde el{' '}
+                {formatDateES(accountBalance.openingBalance!.referenceDate)}.
+              </p>
+            ) : (
+              <ul className="divide-y divide-slate-100 dark:divide-slate-800 max-h-72 overflow-y-auto">
+                {accountBalance.ledgerItems.slice(0, 40).map((item) => {
+                  const fullMovement =
+                    item.source === 'account_movement'
+                      ? accountMovementsById.get(item.id)
+                      : undefined;
+                  const monthLocked = closedMonthKeys.has(item.monthKey);
+                  const canEdit = Boolean(
+                    fullMovement && fullMovement.kind === 'aportacion' && !monthLocked
+                  );
+                  const canDelete = Boolean(fullMovement && !monthLocked);
+                  const isOtherOrigin = item.contributorOrigin === 'other';
+                  const contributorLabel = isOtherOrigin
+                    ? 'Otros'
+                    : item.contributorUid === COMMON_ACCOUNT_ID
+                      ? 'Cuenta común'
+                      : memberLabel(item.contributorUid);
+                  const recordedDifferent =
+                    item.source === 'account_movement' &&
+                    item.recordedByUid &&
+                    (isOtherOrigin || item.recordedByUid !== item.contributorUid);
+                  return (
+                    <li
+                      key={`${item.source}_${item.id}`}
+                      data-testid={`common-ledger-row-${item.id}`}
+                      className={`px-3 py-2.5 flex items-center justify-between gap-2 text-xs ${
+                        highlightedLedgerId === item.id
+                          ? 'bg-[#0E5A64]/12 dark:bg-[#2AA1AE]/25 ring-1 ring-inset ring-[#0E5A64]/45'
+                          : ''
+                      }`}
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-[#0F1F24] dark:text-[#F0F5F6] truncate">
+                            {item.concept}
+                          </span>
+                          {item.category && <CategoryTag category={item.category} size="xs" />}
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {formatDateES(item.date)} ·{' '}
+                          {item.source === 'account_movement'
+                            ? `${isOtherOrigin ? 'Origen' : item.kind === 'retirada' ? 'Retira' : 'Aporta'}: ${contributorLabel}${
+                                recordedDifferent
+                                  ? ` · Registrado por ${memberLabel(item.recordedByUid)}`
+                                  : ''
+                              }${
+                                item.updatedByUid
+                                  ? ` · Corregido por ${memberLabel(item.updatedByUid)}`
+                                  : ''
+                              }`
+                            : 'Gasto cargado de Cuenta común'}
+                          {item.note ? ` · ${item.note}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span
+                          className={`font-mono-num font-bold whitespace-nowrap ${
+                            item.signedAmount >= 0
+                              ? 'text-[#15803D] dark:text-[#4ADE80]'
+                              : 'text-[#B42318] dark:text-[#FCA5A5]'
+                          }`}
+                        >
+                          {item.signedAmount >= 0
+                            ? `+${formatEUR(item.signedAmount)}`
+                            : formatEUR(item.signedAmount)}
+                        </span>
+                        {canEdit && fullMovement && (
+                          <button
+                            type="button"
+                            data-testid={`common-edit-movement-${item.id}`}
+                            aria-label={`Editar aportación del ${formatDateES(item.date)}`}
+                            onClick={() => onEditAccountMovement(fullMovement)}
+                            className="min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-slate-500 hover:text-[#0E5A64] dark:hover:text-[#5EEAD4]"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {canDelete && fullMovement && (
+                          <button
+                            type="button"
+                            data-testid={`common-delete-movement-${item.id}`}
+                            aria-label={`Eliminar movimiento del ${formatDateES(item.date)}`}
+                            onClick={() => setPendingDeleteMovement(fullMovement)}
+                            className="min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-slate-500 hover:text-[#B42318] dark:hover:text-[#FCA5A5]"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            ))}
+
+          {earlierCommonContributions.length > 0 && (
+            <div
+              data-testid="common-earlier-contributions"
+              className={
+                accountBalance.isConfigured
+                  ? 'border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40'
+                  : ''
+              }
+            >
+              <p className="px-3 py-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800">
+                {accountBalance.isConfigured
+                  ? 'Aportaciones anteriores al saldo de partida (no alteran el saldo calculado)'
+                  : 'Aportaciones registradas en Cuenta común'}
+              </p>
+              <ul className="divide-y divide-slate-100 dark:divide-slate-800 max-h-56 overflow-y-auto">
+                {earlierCommonContributions.map((m) => {
+                  const isOtherOrigin = resolveAccountMovementOrigin(m) === 'other';
+                  const monthLocked = closedMonthKeys.has(m.monthKey);
+                  const recordedDifferent =
+                    m.recordedByUid && (isOtherOrigin || m.recordedByUid !== m.contributorUid);
+                  return (
+                    <li
+                      key={m.id}
+                      data-testid={`common-ledger-row-${m.id}`}
+                      className={`px-3 py-2.5 flex items-center justify-between gap-2 text-xs ${
+                        highlightedLedgerId === m.id
+                          ? 'bg-[#0E5A64]/12 dark:bg-[#2AA1AE]/25 ring-1 ring-inset ring-[#0E5A64]/45'
+                          : 'bg-white dark:bg-[#132025]'
+                      }`}
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="font-semibold text-[#0F1F24] dark:text-[#F0F5F6] truncate">
+                          {isOtherOrigin
+                            ? 'Ingreso de otros en Cuenta común'
+                            : 'Aportación a Cuenta común'}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {formatDateES(m.date)} · {isOtherOrigin ? 'Origen' : 'Aporta'}:{' '}
+                          {isOtherOrigin ? 'Otros' : memberLabel(m.contributorUid)}
+                          {recordedDifferent
+                            ? ` · Registrado por ${memberLabel(m.recordedByUid)}`
+                            : ''}
+                          {m.updatedByUid
+                            ? ` · Corregido por ${memberLabel(m.updatedByUid)}`
+                            : ''}
+                          {m.note ? ` · ${m.note}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span className="font-mono-num font-bold whitespace-nowrap text-[#15803D] dark:text-[#4ADE80]">
+                          +{formatEUR(m.amount)}
+                        </span>
+                        {!monthLocked && (
+                          <>
+                            <button
+                              type="button"
+                              data-testid={`common-edit-movement-${m.id}`}
+                              aria-label={`Editar aportación del ${formatDateES(m.date)}`}
+                              onClick={() => onEditAccountMovement(m)}
+                              className="min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-slate-500 hover:text-[#0E5A64] dark:hover:text-[#5EEAD4]"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`common-delete-movement-${m.id}`}
+                              aria-label={`Eliminar movimiento del ${formatDateES(m.date)}`}
+                              onClick={() => setPendingDeleteMovement(m)}
+                              className="min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-slate-500 hover:text-[#B42318] dark:hover:text-[#FCA5A5]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+
+      <AccountContributionDeleteConfirm
+        movement={pendingDeleteMovement}
+        memberLabel={memberLabel}
+        onCancel={() => setPendingDeleteMovement(null)}
+        onConfirmDelete={handleConfirmDeleteMovement}
+      />
     </div>
   );
 
   // ─── MODO SENCILLO ──────────────────────────────────────────────────────────
   if (uiMode === 'sencillo') {
-    if (
-      radar.totalMonthlyNeed === 0 &&
-      !radar.manualBalance &&
-      plannedCategoryIds.length === 0
-    ) {
-      return null;
-    }
-
     return (
       <section
-        aria-label="Previsión de Cuenta común"
+        aria-label="Cuenta común este mes"
         className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-3.5"
       >
         <div className="flex items-start justify-between gap-3">
@@ -445,42 +932,39 @@ export const CommonAccountRadarCard: React.FC<CommonAccountRadarCardProps> = ({
             <div className="min-w-0">
               <h2 className="font-display text-base font-bold">Cuenta común este mes</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Previsión y aportación orientativa
+                Saldo registrado en Nido y previsión mensual
               </p>
             </div>
           </div>
         </div>
 
-        <div className="space-y-1.5">
-          <p className="text-base text-[#0F1F24] dark:text-[#F0F5F6] leading-snug">
-            Para la Cuenta común habéis previsto{' '}
-            <strong className="font-display text-xl text-[#0E5A64] dark:text-[#5EEAD4] tabular-nums">
-              {formatEUR(radar.totalMonthlyNeed)}
-            </strong>{' '}
-            este mes.
-          </p>
+        {registeredBalanceBlock}
+        {openingEditorOpen && openingBalanceEditorForm}
 
-          <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-            Ya registrados en Cuenta común: {formatEUR(radar.registeredCommonTotal)} · Pendientes:{' '}
-            {formatEUR(radar.pendingCommonRecurringTotal)}
-            {radar.plannedVariableMarginTotal > 0
-              ? ` · Margen variable planificado: ${formatEUR(radar.plannedVariableMarginTotal)}`
-              : ''}
-          </p>
-
-          {hasPartner && radar.totalMonthlyNeed > 0 && (
-            <p className="text-sm text-slate-700 dark:text-slate-200 tabular-nums pt-0.5">
-              Aportación prevista para gastos:{' '}
-              <strong>
-                {shortNameA} {formatEUR(radar.monthlyShareA)}
-              </strong>{' '}
-              ·{' '}
-              <strong>
-                {shortNameB} {formatEUR(radar.monthlyShareB)}
-              </strong>
+        {radar.totalMonthlyNeed > 0 && (
+          <div className="space-y-1.5 pt-1">
+            <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+              Ya registrados en Cuenta común este mes: {formatEUR(radar.registeredCommonTotal)} ·
+              Pendientes: {formatEUR(radar.pendingCommonRecurringTotal)}
+              {radar.plannedVariableMarginTotal > 0
+                ? ` · Margen variable planificado: ${formatEUR(radar.plannedVariableMarginTotal)}`
+                : ''}
             </p>
-          )}
-        </div>
+          </div>
+        )}
+
+        {radar.hasMissingSalaryData && (
+          <div
+            role="alert"
+            className="rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300/70 dark:border-amber-700/60 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              Algunas partidas usan «Según salarios», pero aún no hay ingresos guardados en
+              Ajustes → Ingresos y reparto.
+            </span>
+          </div>
+        )}
 
         {radar.next5DaysItems.length > 0 && (
           <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 p-3.5 space-y-1.5">
@@ -504,36 +988,38 @@ export const CommonAccountRadarCard: React.FC<CommonAccountRadarCardProps> = ({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowSimpleDetails((v) => !v)}
-            aria-expanded={showSimpleDetails}
-            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
-          >
-            <span>
-              {showSimpleDetails
-                ? 'Ocultar saldo y detalle'
-                : radar.manualBalance
-                  ? 'Ver saldo disponible y detalle'
-                  : 'Comprobar con saldo disponible'}
-            </span>
-            {showSimpleDetails ? (
-              <ChevronUp className="w-4 h-4" />
-            ) : (
-              <ChevronDown className="w-4 h-4" />
-            )}
-          </button>
-        </div>
-
-        {showSimpleDetails && (
-          <div className="space-y-3 pt-1">
-            {manualBalanceStatusBlock}
-            {balanceEditorOpen && manualBalanceEditorForm}
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Las aportaciones orientativas no crean deudas ni transferencias automáticas.
-            </p>
+        {radar.breakdownItems.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="simple-radar-toggle-breakdown"
+              onClick={() => setShowSimpleBreakdown((v) => !v)}
+              aria-expanded={showSimpleBreakdown}
+              className="min-h-[44px] px-3.5 rounded-xl border border-[#0E5A64]/30 dark:border-[#2AA1AE]/40 text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:bg-[#0E5A64]/5 inline-flex items-center gap-1.5"
+            >
+              <span>
+                {showSimpleBreakdown ? 'Ocultar detalle por partida' : 'Ver detalle por partida'}
+              </span>
+              {showSimpleBreakdown ? (
+                <ChevronUp className="w-4 h-4" />
+              ) : (
+                <ChevronDown className="w-4 h-4" />
+              )}
+            </button>
           </div>
+        )}
+
+        {showSimpleBreakdown && radar.breakdownItems.length > 0 && (
+          <CommonAccountBreakdownList
+            items={radar.breakdownItems}
+            total={radar.totalMonthlyNeed}
+            shareA={radar.monthlyShareA}
+            shareB={radar.monthlyShareB}
+            shortNameA={shortNameA}
+            shortNameB={shortNameB}
+            hasPartner={hasPartner}
+            compact
+          />
         )}
       </section>
     );
@@ -553,16 +1039,27 @@ export const CommonAccountRadarCard: React.FC<CommonAccountRadarCardProps> = ({
           </span>
           <div className="min-w-0">
             <h2 className="font-display text-base font-bold">
-              Aportaciones y radar de Cuenta común
+              Cuenta común · Saldo, aportaciones y radar
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Necesidad prevista del mes, categorías variables planificadas y vencimientos sin
+              Saldo calculado a partir de movimientos, necesidad prevista del mes y vencimientos sin
               duplicar importes.
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenSimulator && (
+            <button
+              type="button"
+              data-testid="open-month-simulator-btn"
+              onClick={onOpenSimulator}
+              className="min-h-[44px] px-3 rounded-xl border border-[#0E5A64]/35 dark:border-[#5EEAD4]/40 bg-[#0E5A64]/6 dark:bg-[#2AA1AE]/15 text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:bg-[#0E5A64]/12 dark:hover:bg-[#2AA1AE]/25 inline-flex items-center gap-1.5"
+            >
+              <Calculator className="w-3.5 h-3.5" />
+              <span>Simular un mes</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setCategoriesPanelOpen((v) => !v)}
@@ -570,9 +1067,7 @@ export const CommonAccountRadarCard: React.FC<CommonAccountRadarCardProps> = ({
             className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>
-              Categorías variables ({plannedCategoryIds.length})
-            </span>
+            <span>Categorías variables ({plannedCategoryIds.length})</span>
           </button>
           {onScrollToTemplates && (
             <button
@@ -587,7 +1082,11 @@ export const CommonAccountRadarCard: React.FC<CommonAccountRadarCardProps> = ({
         </div>
       </div>
 
-      {/* 4 métricas principales de Cuenta común */}
+      {/* Saldo registrado en Nido (única fuente de verdad, dentro del radar) */}
+      {registeredBalanceBlock}
+      {openingEditorOpen && openingBalanceEditorForm}
+
+      {/* 4 métricas principales de previsión del mes */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 p-3 space-y-0.5">
           <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
@@ -639,15 +1138,17 @@ export const CommonAccountRadarCard: React.FC<CommonAccountRadarCardProps> = ({
             {formatEUR(radar.totalMonthlyNeed)}
           </p>
           <p className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
-            Disponible desde {formatDateES(radar.referenceDate)}:{' '}
-            {formatEUR(radar.requiredAvailableTotal)}
+            Pendiente del mes: {formatEUR(radar.requiredAvailableTotal)}
           </p>
         </div>
       </div>
 
-      {/* Aportación orientativa por miembro + explicación */}
+      {/* Aportación orientativa por miembro + desglose por partida */}
       {radar.totalMonthlyNeed > 0 && (
-        <div className="rounded-xl bg-[#0E5A64]/5 dark:bg-[#2AA1AE]/10 border border-[#0E5A64]/20 p-3.5 space-y-2">
+        <div
+          data-testid="advanced-radar-contribution-box"
+          className="rounded-xl bg-[#0E5A64]/5 dark:bg-[#2AA1AE]/10 border border-[#0E5A64]/20 p-3.5 space-y-2.5"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="space-y-0.5">
               <p className="text-xs font-bold text-[#0E5A64] dark:text-[#5EEAD4]">
@@ -664,35 +1165,80 @@ export const CommonAccountRadarCard: React.FC<CommonAccountRadarCardProps> = ({
                 </p>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => setShowSplitInfo((v) => !v)}
-              aria-expanded={showSplitInfo}
-              className="min-h-[44px] px-2.5 rounded-lg text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:bg-[#0E5A64]/10 inline-flex items-center gap-1"
-            >
-              <Info className="w-3.5 h-3.5" />
-              <span>Cómo se reparte</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-1">
+              {radar.breakdownItems.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="advanced-radar-toggle-breakdown"
+                  onClick={() => setShowAdvancedBreakdown((v) => !v)}
+                  aria-expanded={showAdvancedBreakdown}
+                  className="min-h-[44px] px-2.5 rounded-lg text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:bg-[#0E5A64]/10 inline-flex items-center gap-1"
+                >
+                  <span>{showAdvancedBreakdown ? 'Ocultar desglose' : 'Ver desglose'}</span>
+                  {showAdvancedBreakdown ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowSplitInfo((v) => !v)}
+                aria-expanded={showSplitInfo}
+                className="min-h-[44px] px-2.5 rounded-lg text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] hover:bg-[#0E5A64]/10 inline-flex items-center gap-1"
+              >
+                <Info className="w-3.5 h-3.5" />
+                <span>Cómo se reparte</span>
+              </button>
+            </div>
           </div>
+
+          {radar.hasMissingSalaryData && (
+            <div
+              role="alert"
+              className="rounded-lg bg-amber-50 dark:bg-amber-950/35 border border-amber-300/70 dark:border-amber-700/60 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Hay partidas configuradas en modo «Según salarios», pero todavía no tenéis ingresos
+                netos guardados en Ajustes → Ingresos y reparto.
+              </span>
+            </div>
+          )}
 
           {showSplitInfo && (
             <div className="pt-2 border-t border-[#0E5A64]/15 text-xs text-slate-600 dark:text-slate-300 space-y-1">
               <p>
-                Reparto base del hogar: {shortNameA} {radar.defaultSplitPctA}% · {shortNameB}{' '}
-                {splitPctB}%.
-                {radar.hasCustomSplitOverrides
-                  ? ' Se respetan los repartos específicos configurados en cada movimiento o plantilla de Cuenta común.'
-                  : ' Aplicado a todos los cargos y margen variable de Cuenta común.'}
+                {radar.usesExpenseSplitRules
+                  ? 'Se aplican las reglas de reparto por categoría y plantilla para gastos pendientes y presupuesto variable; los gastos ya registrados conservan su reparto guardado.'
+                  : `Reparto base del hogar: ${shortNameA} ${radar.defaultSplitPctA}% · ${shortNameB} ${splitPctB}%.${
+                      radar.hasCustomSplitOverrides
+                        ? ' Se respetan los repartos específicos configurados en cada movimiento o plantilla de Cuenta común.'
+                        : ' Aplicado a todos los cargos y margen variable de Cuenta común.'
+                    }`}
               </p>
               <p>
                 El redondeo se reconcilia al céntimo exacto ({formatEUR(radar.monthlyShareA)} +{' '}
                 {formatEUR(radar.monthlyShareB)} = {formatEUR(radar.totalMonthlyNeed)}).
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Esta aportación es solo orientativa: no genera deudas entre vosotros, no liquida
-                saldos históricos ni realiza transferencias.
+                Las aportaciones aumentan el saldo de Cuenta común, pero no cuentan como salario ni
+                reducen vuestros presupuestos ni estadísticas de gasto.
               </p>
             </div>
+          )}
+
+          {showAdvancedBreakdown && radar.breakdownItems.length > 0 && (
+            <CommonAccountBreakdownList
+              items={radar.breakdownItems}
+              total={radar.totalMonthlyNeed}
+              shareA={radar.monthlyShareA}
+              shareB={radar.monthlyShareB}
+              shortNameA={shortNameA}
+              shortNameB={shortNameB}
+              hasPartner={hasPartner}
+            />
           )}
         </div>
       )}
@@ -825,10 +1371,6 @@ export const CommonAccountRadarCard: React.FC<CommonAccountRadarCardProps> = ({
         </div>
       )}
 
-      {/* Saldo disponible opcional de Cuenta común */}
-      {manualBalanceStatusBlock}
-      {balanceEditorOpen && manualBalanceEditorForm}
-
       {/* Próximos 5 días vs Resto del mes */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
@@ -848,15 +1390,17 @@ export const CommonAccountRadarCard: React.FC<CommonAccountRadarCardProps> = ({
           ) : (
             <ul className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
               {radar.next5DaysItems.map((it) => (
-                <li key={it.id} className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-2">
+                <li
+                  key={it.id}
+                  className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-2"
+                >
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <CategoryTag category={it.category} size="xs" />
                       <span className="font-semibold truncate">{it.concept}</span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {formatDateES(it.dueDate)} · {formatDaysBadge(it.daysUntil)}
-                      {it.hasSplitOverride ? ` · Reparto ${it.splitPctA}/${Math.round((100 - it.splitPctA) * 10) / 10}` : ''}
+                      {formatDateES(it.dueDate)} · {formatDaysBadge(it.daysUntil)} · {it.ruleLabel}
                     </p>
                   </div>
                   <span className="font-bold tabular-nums shrink-0">{formatEUR(it.amount)}</span>
@@ -882,15 +1426,17 @@ export const CommonAccountRadarCard: React.FC<CommonAccountRadarCardProps> = ({
           ) : (
             <ul className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
               {radar.restOfMonthItems.map((it) => (
-                <li key={it.id} className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-2">
+                <li
+                  key={it.id}
+                  className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-2"
+                >
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <CategoryTag category={it.category} size="xs" />
                       <span className="font-semibold truncate">{it.concept}</span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {formatDateES(it.dueDate)}
-                      {it.hasSplitOverride ? ` · Reparto ${it.splitPctA}/${Math.round((100 - it.splitPctA) * 10) / 10}` : ''}
+                      {formatDateES(it.dueDate)} · {it.ruleLabel}
                     </p>
                   </div>
                   <span className="font-bold tabular-nums shrink-0">{formatEUR(it.amount)}</span>

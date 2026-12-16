@@ -11,6 +11,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { useNido } from '../context/NidoContext';
+import { resolveExpenseSplit } from '../domain/expenseSplitRules';
 import {
   clampSplitPct,
   formatDateES,
@@ -63,6 +64,7 @@ export const ShoppingCheckoutPanel: React.FC<ShoppingCheckoutPanelProps> = ({
   onCompleted,
 }) => {
   const {
+    household,
     householdId,
     isDemoMode,
     currentUserProfile,
@@ -78,6 +80,18 @@ export const ShoppingCheckoutPanel: React.FC<ShoppingCheckoutPanelProps> = ({
     refreshLocalPendingCheckout,
   } = useNido();
 
+  const supermarketSplit = useMemo(
+    () =>
+      resolveExpenseSplit({
+        categoryId: 'supermercado',
+        expenseSplitRules: household?.expenseSplitRules,
+        settings: household?.settings,
+        incomeConfig: household?.incomeConfig,
+        fallbackHouseholdSplitPctA: effectiveSplitPctA,
+      }),
+    [household?.expenseSplitRules, household?.settings, household?.incomeConfig, effectiveSplitPctA]
+  );
+
   const isOnline = useOnlineStatus();
   const viewerUid = currentUserProfile?.uid || '';
   const viewerIsMemberA = currentMember
@@ -91,7 +105,7 @@ export const ShoppingCheckoutPanel: React.FC<ShoppingCheckoutPanelProps> = ({
   const [concept, setConcept] = useState('Compra supermercado');
   const [notes, setNotes] = useState(() => buildShoppingExpenseNotes(snapshots));
   const [splitChoice, setSplitChoice] = useState<SplitPresetChoice>('segun_reparto');
-  const [splitPctInput, setSplitPctInput] = useState(() => String(effectiveSplitPctA));
+  const [splitPctInput, setSplitPctInput] = useState(() => String(supermarketSplit.splitPctA));
   const [isPrivate, setIsPrivate] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
@@ -200,13 +214,13 @@ export const ShoppingCheckoutPanel: React.FC<ShoppingCheckoutPanelProps> = ({
       : resolveSplitPctForChoice(
           splitChoice,
           viewerIsMemberA,
-          effectiveSplitPctA,
-          clampSplitPct(Number(splitPctInput.replace(',', '.')), effectiveSplitPctA)
+          supermarketSplit.splitPctA,
+          clampSplitPct(Number(splitPctInput.replace(',', '.')), supermarketSplit.splitPctA)
         );
     const cleanConcept = (concept.trim() || 'Compra supermercado').slice(0, MAX_LENGTHS.concept);
     const cleanNotes = notes.trim().slice(0, MAX_LENGTHS.notes);
     const cleanAmount = roundCents(parsedAmount);
-    const cleanSplitPctA = clampSplitPct(effectiveSplitA, effectiveSplitPctA);
+    const cleanSplitPctA = clampSplitPct(effectiveSplitA, supermarketSplit.splitPctA);
     const checkoutId = checkoutIdRef.current ?? generateShoppingCheckoutId();
     checkoutIdRef.current = checkoutId;
     const expenseId = buildCheckoutExpenseId(checkoutId);
@@ -585,7 +599,7 @@ export const ShoppingCheckoutPanel: React.FC<ShoppingCheckoutPanelProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
           <span>
             Por defecto: <strong>{formatDateES(date)}</strong> · <strong>Supermercado</strong>
-            {isPrivate ? ' · Personal' : ''}
+            {isPrivate ? ' · Personal' : ` · ${supermarketSplit.shortLabel}`}
           </span>
           <button
             type="button"

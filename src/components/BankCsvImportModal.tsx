@@ -24,6 +24,7 @@ import {
   type CsvColumnMapping,
   type CsvDelimiter,
 } from '../domain/csvImport';
+import { resolveExpenseSplit } from '../domain/expenseSplitRules';
 import { formatDateES, formatEUR } from '../domain/finance';
 import { DEFAULT_CSV_KEYWORDS, EXPENSE_CATEGORY_LABELS } from '../domain/presets';
 import type { BankCsvImportItem } from '../repositories/HouseholdRepository';
@@ -330,15 +331,27 @@ export const BankCsvImportModal: React.FC<BankCsvImportModalProps> = ({
       if (!getRowSelected(i)) continue;
       const row = parsedRows[i];
       if (!row.dateISO || !row.monthKey) continue;
+      const rowCat = getRowCategory(i);
       const isPriv = getRowPrivate(i);
+      const rowSplitPctA = isPriv
+        ? currentUserProfile.uid === memberB?.uid
+          ? 0
+          : 100
+        : resolveExpenseSplit({
+            categoryId: rowCat,
+            expenseSplitRules: household?.expenseSplitRules,
+            settings: household?.settings,
+            incomeConfig: household?.incomeConfig,
+            fallbackHouseholdSplitPctA: effectiveSplitPctA,
+          }).splitPctA;
       items.push({
         monthKey: row.monthKey,
         concept: row.concept,
-        category: getRowCategory(i),
+        category: rowCat,
         amount: row.absAmount,
         date: row.dateISO,
         paidBy: isPriv ? currentUserProfile.uid : defaultPaidBy,
-        splitPctA: effectiveSplitPctA,
+        splitPctA: rowSplitPctA,
         isPrivate: isPriv,
         notes: 'Importado desde CSV bancario',
       });

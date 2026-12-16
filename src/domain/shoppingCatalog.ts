@@ -43,6 +43,8 @@ export interface PreindexedMercadonaEntry extends StaticMercadonaCatalogEntry {
   normBrand: string;
   normVariant: string;
   normFormat: string;
+  searchNormName: string;
+  searchNormBrand: string;
   searchText: string;
   searchWords: string[];
   nameWords: string[];
@@ -90,6 +92,86 @@ export function normalizeShoppingText(value: string): string {
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+const FORMAT_UNIT_ALIAS_MAP: Record<string, string> = {
+  l: 'l',
+  lt: 'l',
+  lts: 'l',
+  litro: 'l',
+  litros: 'l',
+  ml: 'ml',
+  cl: 'cl',
+  kg: 'kg',
+  kgs: 'kg',
+  kilo: 'kg',
+  kilos: 'kg',
+  g: 'g',
+  gr: 'g',
+  grs: 'g',
+  gramo: 'g',
+  gramos: 'g',
+  ud: 'ud',
+  uds: 'ud',
+  unidad: 'ud',
+  unidades: 'ud',
+};
+
+function canonicalNumericString(rawNum: string): string {
+  const num = Number(rawNum);
+  if (!Number.isFinite(num)) return rawNum;
+  return String(num);
+}
+
+/**
+ * Normalización orientada a búsqueda (no altera IDs ni deduplicación exacta):
+ * - Ignora mayúsculas, tildes y puntuación menor.
+ * - Conserva decimales («1,5» -> «1.5») y porcentajes («0%»).
+ * - Aplica equivalencias sencillas de formato («1 L» <-> «1l», «500 g» <-> «500g»,
+ *   «1,5 litros» <-> «1.5l», «6 x 1 L» -> «6x1l 1l»).
+ */
+export function normalizeShoppingSearchText(value: string): string {
+  const base = normalizeShoppingText(value)
+    // Conservar coma decimal entre dígitos
+    .replace(/(\d),(\d)/g, '$1.$2')
+    // Separar signos de puntuación menores
+    .replace(/[^a-z0-9.%]+/g, ' ')
+    // Eliminar puntos sueltos que no sean decimales
+    .replace(/(^|\s)\.+|\.+(\s|$)/g, ' ')
+    .replace(/\.{2,}/g, ' ')
+    // Compactar «6 x 1 L» / «6x33 cl» conservando también el formato unitario «1l» / «33cl»
+    .replace(
+      /\b(\d+)\s*[x]\s*(\d+(?:\.\d+)?)\s*(litros?|lts?|l|ml|cl|kilos?|kgs?|kg|gramos?|grs?|gr|g|unidades|unidad|uds?|ud)\b/g,
+      (_m, count: string, qty: string, unit: string) => {
+        const mapped = FORMAT_UNIT_ALIAS_MAP[unit] || unit;
+        const cleanQty = canonicalNumericString(qty);
+        return `${count}x${cleanQty}${mapped} ${cleanQty}${mapped}`;
+      }
+    )
+    // Unificar «1 L», «1l», «1,5 litros», «500 g», «250 ml», «12 ud»
+    .replace(
+      /\b(\d+(?:\.\d+)?)\s*(litros?|lts?|l|ml|cl|kilos?|kgs?|kg|gramos?|grs?|gr|g|unidades|unidad|uds?|ud)\b/g,
+      (_m, qty: string, unit: string) => {
+        const mapped = FORMAT_UNIT_ALIAS_MAP[unit] || unit;
+        return `${canonicalNumericString(qty)}${mapped}`;
+      }
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return base;
+}
+
+export function tokenizeShoppingSearch(value: string): string[] {
+  const norm = normalizeShoppingSearchText(value);
+  return norm ? norm.split(' ').filter(Boolean) : [];
+}
+
+export function isCustomHouseholdCatalogItem(item: Pick<ShoppingCatalogItem, 'catalogId' | 'sourceType'>): boolean {
+  const src = normalizeShoppingSourceType(item.sourceType);
+  if (src === 'custom') return true;
+  if (src === 'mercadona' || src === 'generic') return false;
+  return !String(item.catalogId ?? '').trim();
 }
 
 export function normalizeShoppingUnit(unit?: string | null): string {
@@ -310,15 +392,23 @@ export function preindexMercadonaCatalog(
     const normBrand = normalizeShoppingText(entry.brand || '');
     const normVariant = normalizeShoppingText(entry.variant || '');
     const normFormat = normalizeShoppingText(entry.format || '');
-    const searchText = [normName, normBrand, normVariant, normFormat].filter(Boolean).join(' ');
-    const nameWords = normName.split(' ').filter(Boolean);
-    const searchWords = searchText.split(' ').filter(Boolean);
+    const searchNormName = normalizeShoppingSearchText(entry.name);
+    const searchNormBrand = normalizeShoppingSearchText(entry.brand || '');
+    const searchNormVariant = normalizeShoppingSearchText(entry.variant || '');
+    const searchNormFormat = normalizeShoppingSearchText(entry.format || '');
+    const searchText = [searchNormName, searchNormBrand, searchNormVariant, searchNormFormat]
+      .filter(Boolean)
+      .join(' ');
+    const nameWords = searchNormName ? searchNormName.split(' ').filter(Boolean) : [];
+    const searchWords = searchText ? searchText.split(' ').filter(Boolean) : [];
     return {
       ...entry,
       normName,
       normBrand,
       normVariant,
       normFormat,
+      searchNormName,
+      searchNormBrand,
       searchText,
       searchWords,
       nameWords,
@@ -329,43 +419,329 @@ export function preindexMercadonaCatalog(
 function isPreindexed(
   entry: StaticMercadonaCatalogEntry | PreindexedMercadonaEntry
 ): entry is PreindexedMercadonaEntry {
-  return 'searchText' in entry && Array.isArray(entry.searchWords);
+  return (
+    'searchText' in entry &&
+    'searchNormName' in entry &&
+    Array.isArray(entry.searchWords)
+  );
 }
 
-function computeMatchTier(
-  normQuery: string,
-  tokens: string[],
-  normName: string,
-  nameWords: string[],
-  searchText: string,
-  searchWords: string[],
-  normBrand = ''
-): number | null {
-  for (const tok of tokens) {
-    if (!searchText.includes(tok)) return null;
+const POLARITY_ATTR_PATTERNS: ReadonlyArray<{ key: string; re: RegExp }> = [
+  { key: 'azucar', re: /^azucar/ },
+  { key: 'lactosa', re: /^lactos/ },
+  { key: 'gluten', re: /^gluten/ },
+  { key: 'sal', re: /^sal$/ },
+  { key: 'hueso', re: /^hueso/ },
+  { key: 'alcohol', re: /^alcohol/ },
+  { key: 'cafeina', re: /^cafein/ },
+  { key: 'gas', re: /^gas$/ },
+  { key: 'grasa', re: /^grasa/ },
+];
+
+function matchPolarityAttr(word: string): string | null {
+  for (const attr of POLARITY_ATTR_PATTERNS) {
+    if (attr.re.test(word)) return attr.key;
+  }
+  return null;
+}
+
+interface PolarityProfile {
+  sin: Set<string>;
+  con: Set<string>;
+}
+
+function extractPolarityProfile(words: readonly string[]): PolarityProfile {
+  const sin = new Set<string>();
+  const con = new Set<string>();
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (w === 'sin' || w === '0%' || w === 'cero') {
+      const next = words[i + 1];
+      const next2 = words[i + 2];
+      const attr1 = next ? matchPolarityAttr(next) : null;
+      if (attr1) {
+        sin.add(attr1);
+      } else if (next === 'de' && next2) {
+        const attr2 = matchPolarityAttr(next2);
+        if (attr2) sin.add(attr2);
+      }
+    } else if (w === 'con') {
+      const next = words[i + 1];
+      const attr1 = next ? matchPolarityAttr(next) : null;
+      if (attr1) {
+        con.add(attr1);
+      }
+    } else if (w === 'azucarado' || w === 'azucarada' || w === 'azucarados' || w === 'azucaradas') {
+      con.add('azucar');
+    }
+  }
+  return { sin, con };
+}
+
+function hasPolarityConflict(
+  queryProfile: PolarityProfile,
+  candidateWords: readonly string[]
+): boolean {
+  if (queryProfile.sin.size === 0 && queryProfile.con.size === 0) return false;
+  const candProfile = extractPolarityProfile(candidateWords);
+  for (const attr of queryProfile.sin) {
+    if (candProfile.con.has(attr) && !candProfile.sin.has(attr)) {
+      return true;
+    }
+  }
+  for (const attr of queryProfile.con) {
+    if (candProfile.sin.has(attr) && !candProfile.con.has(attr)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Distancia Damerau-Levenshtein acotada (con salida rápida si excede maxDist).
+ * Tolera transposición de letras contiguas («leceh» -> «leche», «lacotsa» -> «lactosa»).
+ */
+function boundedDamerauLevenshtein(a: string, b: string, maxDist: number): number {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > maxDist) return maxDist + 1;
+  if (a === b) return 0;
+
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+
+  for (let i = 1; i <= m; i++) {
+    let rowMin = maxDist + 1;
+    const ai = a.charCodeAt(i - 1);
+    for (let j = 1; j <= n; j++) {
+      const cost = ai === b.charCodeAt(j - 1) ? 0 : 1;
+      let val = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + cost
+      );
+      if (
+        i > 1 &&
+        j > 1 &&
+        ai === b.charCodeAt(j - 2) &&
+        a.charCodeAt(i - 2) === b.charCodeAt(j - 1)
+      ) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
   }
 
-  // Tier 0: Coincidencia exacta en nombre (o nombre + marca)
+  return dp[m][n];
+}
+
+function isFuzzyEligibleToken(tok: string): boolean {
+  return tok.length >= 4 && /^[a-z]+$/.test(tok);
+}
+
+function tokenMatchesWordStrict(
+  tok: string,
+  word: string,
+  multiTokenQuery: boolean
+): 'exact' | 'prefix' | 'substring' | null {
+  if (word === tok) return 'exact';
+  // Palabras de polaridad («sin», «con») en consultas multipalabra deben coincidir exactamente
+  if (multiTokenQuery && (tok === 'sin' || tok === 'con')) {
+    return null;
+  }
+  if (word.startsWith(tok)) return 'prefix';
+  // Evitar coincidencias ruidosas en medio de palabra con términos cortos como «té» o «sal»
+  if (tok.length >= 4 && word.includes(tok)) return 'substring';
+  return null;
+}
+
+function matchTokensStrict(
+  searchNormQuery: string,
+  tokens: readonly string[],
+  queryProfile: PolarityProfile,
+  searchNormName: string,
+  nameWords: readonly string[],
+  searchWords: readonly string[],
+  searchNormBrand = ''
+): { tier: number; relevanceBonus: number } | null {
+  if (tokens.length === 0) return { tier: 0, relevanceBonus: 0 };
+  if (hasPolarityConflict(queryProfile, searchWords)) return null;
+
+  const multi = tokens.length > 1;
+  let allExactInName = true;
+  let allPrefixInName = true;
+  let allPrefixInSearch = true;
+  let exactWordMatches = 0;
+
+  for (const tok of tokens) {
+    let bestInName: 'exact' | 'prefix' | 'substring' | null = null;
+    for (const w of nameWords) {
+      const m = tokenMatchesWordStrict(tok, w, multi);
+      if (m === 'exact') {
+        bestInName = 'exact';
+        break;
+      }
+      if (m === 'prefix' && bestInName !== 'prefix') {
+        bestInName = 'prefix';
+      } else if (m === 'substring' && bestInName === null) {
+        bestInName = 'substring';
+      }
+    }
+
+    let bestInSearch = bestInName;
+    if (bestInSearch !== 'exact') {
+      for (const w of searchWords) {
+        const m = tokenMatchesWordStrict(tok, w, multi);
+        if (m === 'exact') {
+          bestInSearch = 'exact';
+          break;
+        }
+        if (m === 'prefix' && bestInSearch !== 'prefix') {
+          bestInSearch = 'prefix';
+        } else if (m === 'substring' && bestInSearch === null) {
+          bestInSearch = 'substring';
+        }
+      }
+    }
+
+    if (bestInSearch === null) return null;
+    if (bestInSearch === 'exact') exactWordMatches += 1;
+    if (bestInName !== 'exact') allExactInName = false;
+    if (bestInName !== 'exact' && bestInName !== 'prefix') allPrefixInName = false;
+    if (bestInSearch !== 'exact' && bestInSearch !== 'prefix') allPrefixInSearch = false;
+  }
+
+  // Bono suave por precisión (nombres más concisos y mayor proporción de palabras exactas)
+  const extraWordsPenalty = Math.max(0, nameWords.length - tokens.length) * 2;
+  const relevanceBonus = exactWordMatches * 10 - Math.min(24, extraWordsPenalty);
+
+  // Tier 0: Coincidencia exacta en nombre, nombre+marca, o mismo conjunto exacto de palabras
   if (
-    normName === normQuery ||
-    (normBrand && `${normName} ${normBrand}` === normQuery)
+    searchNormName === searchNormQuery ||
+    (searchNormBrand && `${searchNormName} ${searchNormBrand}` === searchNormQuery) ||
+    (allExactInName && nameWords.length === tokens.length)
   ) {
-    return 0;
+    return { tier: 0, relevanceBonus: relevanceBonus + 20 };
   }
   // Tier 1: Prefijo exacto del nombre
-  if (normName.startsWith(normQuery)) {
-    return 1;
+  if (searchNormName.startsWith(searchNormQuery)) {
+    return { tier: 1, relevanceBonus: relevanceBonus + 12 };
   }
-  // Tier 2: Todas las palabras de búsqueda empiezan palabras dentro del nombre
-  if (tokens.every((tok) => nameWords.some((w) => w.startsWith(tok)))) {
-    return 2;
+  // Tier 2: Todas las palabras coinciden exactamente en el nombre (en cualquier orden)
+  if (allExactInName) {
+    return { tier: 2, relevanceBonus: relevanceBonus + 8 };
   }
-  // Tier 3: Todas las palabras de búsqueda son prefijos dentro de nombre + marca + variante + formato
-  if (tokens.every((tok) => searchWords.some((w) => w.startsWith(tok)))) {
-    return 3;
+  // Tier 3: Todas las palabras coinciden por prefijo en el nombre (en cualquier orden)
+  if (allPrefixInName) {
+    return { tier: 3, relevanceBonus: relevanceBonus + 4 };
   }
-  // Tier 4: Coincidencia parcial en cualquier orden
-  return 4;
+  // Tier 4: Todas las palabras coinciden exactas o por prefijo en nombre + marca + variante + formato
+  if (allPrefixInSearch) {
+    return { tier: 4, relevanceBonus };
+  }
+  // Tier 5: Coincidencia parcial por subcadena (solo en términos >= 4 caracteres)
+  return { tier: 5, relevanceBonus: relevanceBonus - 6 };
+}
+
+function matchTokensFuzzy(
+  tokens: readonly string[],
+  queryProfile: PolarityProfile,
+  nameWords: readonly string[],
+  searchWords: readonly string[]
+): { tier: number; relevanceBonus: number } | null {
+  if (tokens.length === 0) return null;
+  if (hasPolarityConflict(queryProfile, searchWords)) return null;
+
+  const multi = tokens.length > 1;
+  let totalEdits = 0;
+  let usedFuzzy = false;
+  let matchedInNameCount = 0;
+  const maxTotalEdits = Math.min(2, tokens.length);
+
+  for (const tok of tokens) {
+    // Primero comprobar coincidencia exacta o por prefijo (coste 0)
+    let matchedStrict = false;
+    let matchedStrictInName = false;
+    for (const w of nameWords) {
+      const m = tokenMatchesWordStrict(tok, w, multi);
+      if (m === 'exact' || m === 'prefix') {
+        matchedStrict = true;
+        matchedStrictInName = true;
+        break;
+      }
+    }
+    if (!matchedStrict) {
+      for (const w of searchWords) {
+        const m = tokenMatchesWordStrict(tok, w, multi);
+        if (m === 'exact' || m === 'prefix') {
+          matchedStrict = true;
+          break;
+        }
+      }
+    }
+    if (matchedStrict) {
+      if (matchedStrictInName) matchedInNameCount += 1;
+      continue;
+    }
+
+    // No tolerar erratas en palabras cortas (< 4 letras) ni tokens numéricos/formato
+    if (!isFuzzyEligibleToken(tok)) return null;
+
+    const maxDist = tok.length >= 8 ? 2 : 1;
+    let bestDist = maxDist + 1;
+    let bestInName = false;
+
+    for (let i = 0; i < searchWords.length; i++) {
+      const rawWord = searchWords[i];
+      if (!/^[a-z]+$/.test(rawWord)) continue;
+      if (rawWord.length < 4) continue;
+
+      const variants =
+        rawWord.length >= 5 && rawWord.endsWith('s')
+          ? [rawWord, rawWord.slice(0, -1)]
+          : [rawWord];
+
+      for (const w of variants) {
+        if (Math.abs(w.length - tok.length) > maxDist) continue;
+        const sameStart = w[0] === tok[0];
+        const transposedStart = w.length >= 2 && w[0] === tok[1] && w[1] === tok[0];
+        if (tok.length <= 5 && !sameStart && !transposedStart) continue;
+        if (maxDist === 2 && !sameStart && !transposedStart) continue;
+
+        const dist = boundedDamerauLevenshtein(tok, w, maxDist);
+        if (dist <= maxDist && dist < bestDist) {
+          bestDist = dist;
+          bestInName = i < nameWords.length;
+        }
+      }
+      if (bestDist === 1 && bestInName) break;
+    }
+
+    if (bestDist > maxDist) return null;
+    totalEdits += bestDist;
+    if (totalEdits > maxTotalEdits) return null;
+    usedFuzzy = true;
+    if (bestInName) matchedInNameCount += 1;
+  }
+
+  if (!usedFuzzy) return null;
+  return {
+    tier: 6,
+    relevanceBonus: matchedInNameCount * 8 - totalEdits * 16,
+  };
+}
+
+interface SearchCandidateRow {
+  suggestion: ShoppingSuggestion;
+  searchNormName: string;
+  searchNormBrand: string;
+  nameWords: string[];
+  searchWords: string[];
+  baseBoost: number;
+  baseTierWhenEmptyQuery: number;
 }
 
 export function searchShoppingSuggestionsPaginated(
@@ -381,14 +757,14 @@ export function searchShoppingSuggestionsPaginated(
 ): PaginatedShoppingSuggestions {
   const limit = Math.max(1, options?.limit ?? 12);
   const offset = Math.max(0, options?.offset ?? 0);
-  const normQuery = normalizeShoppingText(query);
+  const searchNormQuery = normalizeShoppingSearchText(query);
   const activeSection =
     options?.section && options.section !== 'todas'
       ? normalizeShoppingSection(options.section)
       : undefined;
   const overrides = options?.sectionOverrides;
 
-  if (!normQuery && !activeSection) {
+  if (!searchNormQuery && !activeSection) {
     const sortedQuick = [...householdCatalog].sort(
       (a, b) =>
         Number(Boolean(b.favorite)) - Number(Boolean(a.favorite)) ||
@@ -427,12 +803,57 @@ export function searchShoppingSuggestionsPaginated(
     };
   }
 
-  const tokens = normQuery ? normQuery.split(' ').filter(Boolean) : [];
+  const tokens = searchNormQuery ? searchNormQuery.split(' ').filter(Boolean) : [];
+  const queryProfile = extractPolarityProfile(tokens);
+  const canTryFuzzy = tokens.length > 0 && tokens.some(isFuzzyEligibleToken);
+
   const seenCatalogIds = new Set<string>();
   const seenSignatures = new Set<string>();
   const scored: Array<{ suggestion: ShoppingSuggestion; tier: number; boost: number }> = [];
+  const fuzzyPool: Array<SearchCandidateRow & { sig: string }> = [];
 
-  // 1) Productos del hogar (favoritos y recientes)
+  const recordMatch = (
+    candidate: SearchCandidateRow & { sig: string },
+    tier: number,
+    relevanceBonus: number
+  ) => {
+    if (candidate.suggestion.catalogId && seenCatalogIds.has(candidate.suggestion.catalogId)) {
+      return;
+    }
+    if (seenSignatures.has(candidate.sig)) return;
+    if (candidate.suggestion.catalogId) seenCatalogIds.add(candidate.suggestion.catalogId);
+    seenSignatures.add(candidate.sig);
+    scored.push({
+      suggestion: candidate.suggestion,
+      tier,
+      boost: candidate.baseBoost + relevanceBonus,
+    });
+  };
+
+  const addScoredOrPool = (candidate: SearchCandidateRow & { sig: string }) => {
+    if (!searchNormQuery) {
+      recordMatch(candidate, candidate.baseTierWhenEmptyQuery, 0);
+      return;
+    }
+    const strict = matchTokensStrict(
+      searchNormQuery,
+      tokens,
+      queryProfile,
+      candidate.searchNormName,
+      candidate.nameWords,
+      candidate.searchWords,
+      candidate.searchNormBrand
+    );
+    if (strict) {
+      recordMatch(candidate, strict.tier, strict.relevanceBonus);
+      return;
+    }
+    if (canTryFuzzy) {
+      fuzzyPool.push(candidate);
+    }
+  };
+
+  // 1) Productos del hogar (favoritos y habituales)
   for (const item of householdCatalog) {
     const productKey = resolveShoppingProductKey(item);
     const defaultSection = normalizeShoppingSection(item.section) ?? inferShoppingSection(item.text);
@@ -443,58 +864,51 @@ export function searchShoppingSuggestionsPaginated(
     const normName = normalizeShoppingText(item.text);
     const normBrand = normalizeShoppingText(item.brand || '');
     const normFormat = normalizeShoppingText(item.format || '');
-
-    let tier = 0;
-    if (normQuery) {
-      const searchText = [normName, normBrand, normFormat].filter(Boolean).join(' ');
-      const nameWords = normName.split(' ').filter(Boolean);
-      const searchWords = searchText.split(' ').filter(Boolean);
-      const computed = computeMatchTier(
-        normQuery,
-        tokens,
-        normName,
-        nameWords,
-        searchText,
-        searchWords,
-        normBrand
-      );
-      if (computed === null) continue;
-      tier = computed;
-    }
-
-    if (item.catalogId) seenCatalogIds.add(item.catalogId);
     const sig = `${normName}|${normBrand}|${normFormat}`;
-    if (seenSignatures.has(sig)) continue;
-    seenSignatures.add(sig);
+
+    const searchNormName = normalizeShoppingSearchText(item.text);
+    const searchNormBrand = normalizeShoppingSearchText(item.brand || '');
+    const searchNormFormat = normalizeShoppingSearchText(item.format || '');
+    const searchText = [searchNormName, searchNormBrand, searchNormFormat].filter(Boolean).join(' ');
+    const nameWords = searchNormName ? searchNormName.split(' ').filter(Boolean) : [];
+    const searchWords = searchText ? searchText.split(' ').filter(Boolean) : [];
 
     const sourceType: ShoppingSourceType =
       normalizeShoppingSourceType(item.sourceType) ??
       (item.catalogId ? 'mercadona' : 'custom');
-    const boost =
-      (item.favorite ? 220 : 0) +
-      Math.min(120, (Number(item.usageCount) || 1) * 6) +
-      30;
 
-    scored.push({
-      suggestion: {
-        key: `hogar:${item.id}`,
-        text: item.text,
-        defaultUnit: item.defaultUnit || '',
-        source: 'hogar',
-        sourceType,
-        ...(item.catalogId ? { catalogId: item.catalogId } : {}),
-        ...(item.brand ? { brand: item.brand } : {}),
-        ...(item.format ? { format: item.format } : {}),
-        section: itemSection,
-        defaultSection,
-        productKey,
-        hasSectionOverride: Boolean(overrideSec),
-        favorite: Boolean(item.favorite),
-        usageCount: item.usageCount,
-        lastUsedAt: item.lastUsedAt,
-      },
-      tier,
-      boost,
+    const suggestion: ShoppingSuggestion = {
+      key: `hogar:${item.id}`,
+      text: item.text,
+      defaultUnit: item.defaultUnit || '',
+      source: 'hogar',
+      sourceType,
+      ...(item.catalogId ? { catalogId: item.catalogId } : {}),
+      ...(item.brand ? { brand: item.brand } : {}),
+      ...(item.format ? { format: item.format } : {}),
+      section: itemSection,
+      defaultSection,
+      productKey,
+      hasSectionOverride: Boolean(overrideSec),
+      favorite: Boolean(item.favorite),
+      usageCount: item.usageCount,
+      lastUsedAt: item.lastUsedAt,
+    };
+
+    const baseBoost =
+      (item.favorite ? 240 : 0) +
+      Math.min(140, (Number(item.usageCount) || 1) * 8) +
+      40;
+
+    addScoredOrPool({
+      sig,
+      suggestion,
+      searchNormName,
+      searchNormBrand,
+      nameWords,
+      searchWords,
+      baseBoost,
+      baseTierWhenEmptyQuery: 0,
     });
   }
 
@@ -510,47 +924,37 @@ export function searchShoppingSuggestionsPaginated(
     if (activeSection && entrySection !== activeSection) continue;
 
     const entry = isPreindexed(raw) ? raw : preindexMercadonaCatalog([raw])[0];
-
-    let tier = 1;
-    if (normQuery) {
-      const computed = computeMatchTier(
-        normQuery,
-        tokens,
-        entry.normName,
-        entry.nameWords,
-        entry.searchText,
-        entry.searchWords,
-        entry.normBrand
-      );
-      if (computed === null) continue;
-      tier = computed;
-    }
-
     const sig = `${entry.normName}|${entry.normBrand}|${entry.normFormat}`;
     if (seenSignatures.has(sig)) continue;
-    seenSignatures.add(sig);
 
-    scored.push({
-      suggestion: {
-        key: `mc:${entry.id}`,
-        text: entry.name,
-        defaultUnit: entry.defaultUnit || '',
-        source: 'mercadona',
-        sourceType: 'mercadona',
-        catalogId: entry.id,
-        ...(entry.brand ? { brand: entry.brand } : {}),
-        ...(entry.variant ? { variant: entry.variant } : {}),
-        ...(entry.format ? { format: entry.format } : {}),
-        section: entrySection,
-        defaultSection,
-        productKey: entry.id,
-        hasSectionOverride: Boolean(overrideSec),
-      },
-      tier,
-      boost:
+    const suggestion: ShoppingSuggestion = {
+      key: `mc:${entry.id}`,
+      text: entry.name,
+      defaultUnit: entry.defaultUnit || '',
+      source: 'mercadona',
+      sourceType: 'mercadona',
+      catalogId: entry.id,
+      ...(entry.brand ? { brand: entry.brand } : {}),
+      ...(entry.variant ? { variant: entry.variant } : {}),
+      ...(entry.format ? { format: entry.format } : {}),
+      section: entrySection,
+      defaultSection,
+      productKey: entry.id,
+      hasSectionOverride: Boolean(overrideSec),
+    };
+
+    addScoredOrPool({
+      sig,
+      suggestion,
+      searchNormName: entry.searchNormName,
+      searchNormBrand: entry.searchNormBrand,
+      nameWords: entry.nameWords,
+      searchWords: entry.searchWords,
+      baseBoost:
         entry.brand === 'Hacendado' || entry.brand === 'Deliplus' || entry.brand === 'Bosque Verde'
           ? 12
           : 8,
+      baseTierWhenEmptyQuery: 1,
     });
   }
 
@@ -561,27 +965,14 @@ export function searchShoppingSuggestionsPaginated(
     if (activeSection && genSection !== activeSection) continue;
 
     const normName = normalizeShoppingText(gen.name);
-    let tier = 1;
-    if (normQuery) {
-      const nameWords = normName.split(' ').filter(Boolean);
-      const computed = computeMatchTier(
-        normQuery,
-        tokens,
-        normName,
-        nameWords,
-        normName,
-        nameWords,
-        ''
-      );
-      if (computed === null) continue;
-      tier = computed;
-    }
-
     const sig = `${normName}||`;
     if (seenSignatures.has(sig)) continue;
-    seenSignatures.add(sig);
 
-    scored.push({
+    const searchNormName = normalizeShoppingSearchText(gen.name);
+    const nameWords = searchNormName ? searchNormName.split(' ').filter(Boolean) : [];
+
+    addScoredOrPool({
+      sig,
       suggestion: {
         key: `gen:${gen.id}`,
         text: gen.name,
@@ -594,9 +985,31 @@ export function searchShoppingSuggestionsPaginated(
         productKey: gen.id,
         hasSectionOverride: Boolean(overrideSec),
       },
-      tier,
-      boost: 4,
+      searchNormName,
+      searchNormBrand: '',
+      nameWords,
+      searchWords: nameWords,
+      baseBoost: 4,
+      baseTierWhenEmptyQuery: 1,
     });
+  }
+
+  // 4) Respaldo tolerante a erratas leves solo cuando hay pocas o ninguna coincidencia clara
+  if (canTryFuzzy && scored.length < 3 && fuzzyPool.length > 0) {
+    for (const candidate of fuzzyPool) {
+      if (candidate.suggestion.catalogId && seenCatalogIds.has(candidate.suggestion.catalogId)) {
+        continue;
+      }
+      if (seenSignatures.has(candidate.sig)) continue;
+      const fuzzy = matchTokensFuzzy(
+        tokens,
+        queryProfile,
+        candidate.nameWords,
+        candidate.searchWords
+      );
+      if (!fuzzy) continue;
+      recordMatch(candidate, fuzzy.tier, fuzzy.relevanceBonus);
+    }
   }
 
   scored.sort((a, b) => {

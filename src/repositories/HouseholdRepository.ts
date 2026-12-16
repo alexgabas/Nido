@@ -5,8 +5,18 @@ import type {
   ShoppingCheckoutPhase1Input,
   ShoppingCheckoutPhase1Result,
 } from '../domain/shoppingCheckout';
+import type {
+  ShoppingBulkCatalogRememberOp,
+  ShoppingBulkCreateOp,
+  ShoppingBulkUpdateOp,
+} from '../domain/shoppingPasteParser';
 import type { ApplyShoppingTemplatePlan } from '../domain/shoppingTemplates';
 import type {
+  AccountMovement,
+  AccountMovementAccount,
+  AccountMovementKind,
+  AccountMovementOrigin,
+  AccountSameDayPolicy,
   ActivityEntry,
   CategoryBudgetLimit,
   CategoryColorMap,
@@ -14,6 +24,7 @@ import type {
   CsvCategoryKeywords,
   CustomCategory,
   ExpenseCategory,
+  ExpenseSplitRuleType,
   FurnitureItem,
   FurnitureStatus,
   GoalMovement,
@@ -72,6 +83,22 @@ export interface AnnualBalanceRawData {
   sharedTransactions: Transaction[];
   systemBudgets: MonthlyBudget[];
   categoryBudgets: CategoryBudgetLimit[];
+}
+
+export interface ShoppingBulkImportCommitInput {
+  toCreate: ShoppingBulkCreateOp[];
+  toUpdate: ShoppingBulkUpdateOp[];
+  catalogToRemember: ShoppingBulkCatalogRememberOp[];
+}
+
+export interface ShoppingBulkImportCommitResult {
+  committedRowIds: string[];
+  failedRowIds: string[];
+  createdCount: number;
+  updatedCount: number;
+  committedCatalogKeys: string[];
+  failedCatalogItems: ShoppingBulkCatalogRememberOp[];
+  errorMessage?: string;
 }
 
 export class HouseholdSwitchConfirmationRequiredError extends Error {
@@ -156,6 +183,7 @@ export interface HouseholdRepository {
     onError: (e: Error) => void
   ): Unsubscribe;
   fetchAllTransactions(householdId: string, viewerUid: string): Promise<Transaction[]>;
+  fetchSharedTransactions(householdId: string): Promise<Transaction[]>;
   subscribeBudget(
     householdId: string,
     monthKey: string,
@@ -172,9 +200,16 @@ export interface HouseholdRepository {
     onData: (g: SavingsGoal[]) => void,
     onError: (e: Error) => void
   ): Unsubscribe;
+  fetchGoals(householdId: string): Promise<SavingsGoal[]>;
   subscribeGoalMovements(
     householdId: string,
     onData: (m: GoalMovement[]) => void,
+    onError: (e: Error) => void
+  ): Unsubscribe;
+  fetchGoalMovements(householdId: string): Promise<GoalMovement[]>;
+  subscribeAccountMovements(
+    householdId: string,
+    onData: (movements: AccountMovement[]) => void,
     onError: (e: Error) => void
   ): Unsubscribe;
   subscribeSavingsPlans(
@@ -182,6 +217,7 @@ export interface HouseholdRepository {
     onData: (plans: MonthlySavingsPlan[]) => void,
     onError: (e: Error) => void
   ): Unsubscribe;
+  fetchSavingsPlan(householdId: string, monthKey: string): Promise<MonthlySavingsPlan | null>;
   subscribeShopping(
     householdId: string,
     onData: (items: ShoppingItem[]) => void,
@@ -240,6 +276,14 @@ export interface HouseholdRepository {
     summary: string,
     options?: { incomeConfig?: HouseholdIncomeConfig | null }
   ): Promise<void>;
+  updateExpenseSplitRules(
+    householdId: string,
+    rules: {
+      defaultRule: ExpenseSplitRuleType;
+      byCategory: Record<string, ExpenseSplitRuleType>;
+    } | null,
+    actor: UserProfileInput
+  ): Promise<void>;
   saveHabitualSavingsPlan(
     householdId: string,
     plan: { monthlyAmount: number; priorityGoalIds: string[] } | null,
@@ -256,6 +300,56 @@ export interface HouseholdRepository {
   updateCommonAccountManualBalance(
     householdId: string,
     balance: { amount: number; referenceDate: string } | null,
+    actor: UserProfileInput
+  ): Promise<void>;
+  saveCommonAccountOpeningBalance(
+    householdId: string,
+    balance: {
+      amount: number;
+      referenceDate: string;
+      sameDayPolicy: AccountSameDayPolicy;
+    } | null,
+    actor: UserProfileInput
+  ): Promise<void>;
+  saveSavingsAccountOpeningBalance(
+    householdId: string,
+    balance: {
+      amount: number;
+      referenceDate: string;
+      sameDayPolicy: AccountSameDayPolicy;
+    } | null,
+    actor: UserProfileInput
+  ): Promise<void>;
+  addAccountMovement(
+    householdId: string,
+    input: {
+      id?: string;
+      account: AccountMovementAccount;
+      kind: AccountMovementKind;
+      amount: number;
+      date: string;
+      contributorOrigin?: AccountMovementOrigin;
+      contributorUid: string;
+      note?: string;
+    },
+    actor: UserProfileInput
+  ): Promise<{ id: string; alreadyExisted: boolean }>;
+  updateAccountMovement(
+    householdId: string,
+    id: string,
+    input: {
+      account: AccountMovementAccount;
+      amount: number;
+      date: string;
+      contributorOrigin?: AccountMovementOrigin;
+      contributorUid: string;
+      note?: string;
+    },
+    actor: UserProfileInput
+  ): Promise<void>;
+  deleteAccountMovement(
+    householdId: string,
+    id: string,
     actor: UserProfileInput
   ): Promise<void>;
   setMudanzaCompleted(
@@ -393,13 +487,19 @@ export interface HouseholdRepository {
     monthKey: string,
     missing: RecurringExpense[],
     defaultSplitPctA: number,
-    actor: UserProfileInput
+    actor: UserProfileInput,
+    options?: { resolveSplitPct?: (rec: RecurringExpense) => number }
   ): Promise<number>;
   upsertTransaction(
     householdId: string,
     tx: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
     actor: UserProfileInput
   ): Promise<string>;
+  confirmTransactionCharge(
+    householdId: string,
+    txId: string,
+    actor: UserProfileInput
+  ): Promise<{ alreadyConfirmed: boolean }>;
   restoreTransaction(
     householdId: string,
     tx: Transaction,
@@ -536,6 +636,7 @@ export interface HouseholdRepository {
       format?: string;
       section?: ShoppingSection;
       sourceType?: ShoppingSourceType;
+      overwriteText?: boolean;
     },
     actor: UserProfileInput
   ): Promise<string>;
@@ -544,6 +645,12 @@ export interface HouseholdRepository {
     id: string,
     favorite: boolean
   ): Promise<void>;
+  deleteShoppingCatalogItem(householdId: string, id: string): Promise<void>;
+  commitShoppingBulkImport(
+    householdId: string,
+    input: ShoppingBulkImportCommitInput,
+    actor: UserProfileInput
+  ): Promise<ShoppingBulkImportCommitResult>;
 
   // Reusable Shopping Templates & Section Overrides
   upsertShoppingTemplate(

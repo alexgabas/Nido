@@ -2676,20 +2676,7 @@ test('27. Fin de etapa de mudanza (Acción 9): completar/reabrir compartido, ant
   const dbIntruder = dbForUser('uid_intruder', true);
 
   // Marta se une al hogar
-  const joinBatch = dbMarta.batch();
-  joinBatch.set(dbMarta.doc('households/h1/members/uid_marta'), {
-    displayName: 'Marta',
-    photoURL: '',
-    role: 'member_b',
-    uiMode: 'sencillo',
-    joinedAt: ts,
-    updatedAt: ts,
-  });
-  joinBatch.update(dbMarta.doc('households/h1'), {
-    memberUids: ['uid_alex', 'uid_marta'],
-    updatedAt: ts,
-  });
-  await assertSucceeds(joinBatch.commit());
+  await assertSucceeds(joinHouseholdSecondMember('uid_marta', 'h1', 'SNT26A', 'Marta'));
 
   // Alex da por terminada la mudanza (estado compartido)
   await assertSucceeds(
@@ -2769,26 +2756,7 @@ test('28. incomeConfig, habitualSavingsPlan y savingsPlans (ajuste/extra): valid
   const dbMarta = dbForUser('uid_marta', true);
   const dbIntruder = dbForUser('uid_intruder', true);
 
-  const joinBatch = dbMarta.batch();
-  joinBatch.set(dbMarta.doc('users/uid_marta'), {
-    householdId: 'h1',
-    displayName: 'Marta',
-    photoURL: '',
-    updatedAt: ts,
-  });
-  joinBatch.set(dbMarta.doc('households/h1/members/uid_marta'), {
-    displayName: 'Marta',
-    photoURL: '',
-    role: 'member_b',
-    uiMode: 'sencillo',
-    joinedAt: ts,
-    updatedAt: ts,
-  });
-  joinBatch.update(dbMarta.doc('households/h1'), {
-    memberUids: ['uid_alex', 'uid_marta'],
-    updatedAt: ts,
-  });
-  await assertSucceeds(joinBatch.commit());
+  await assertSucceeds(joinHouseholdSecondMember('uid_marta', 'h1', 'INC28A', 'Marta'));
 
   const validIncomeConfig = {
     memberA: {
@@ -2857,7 +2825,11 @@ test('28. incomeConfig, habitualSavingsPlan y savingsPlans (ajuste/extra): valid
   // Rechaza suplantar updatedBy en incomeConfig
   await assertFails(
     dbMarta.doc('households/h1').update({
-      incomeConfig: { ...validIncomeConfig, updatedBy: 'uid_alex' },
+      incomeConfig: {
+        ...validIncomeConfig,
+        updatedBy: 'uid_alex',
+        updatedAt: '2026-11-25T12:01:00.000Z',
+      },
       updatedAt: ts,
     })
   );
@@ -2973,24 +2945,7 @@ test('29. updateSettings writeBatch exacto (Rápido -> Detallado, expectedMonth 
   const dbIntruder = dbForUser('uid_intruder', true);
   const dbAnon = testEnv.unauthenticatedContext().firestore();
 
-  const joinBatch = dbMarta.batch();
-  joinBatch.set(dbMarta.doc('users/uid_marta'), {
-    householdId: 'h1',
-    updatedAt: ts,
-  });
-  joinBatch.set(dbMarta.doc('households/h1/members/uid_marta'), {
-    displayName: 'Marta',
-    photoURL: '',
-    role: 'member_b',
-    uiMode: 'sencillo',
-    joinedAt: ts,
-    updatedAt: ts,
-  });
-  joinBatch.update(dbMarta.doc('households/h1'), {
-    memberUids: ['uid_alex', 'uid_marta'],
-    updatedAt: ts,
-  });
-  await assertSucceeds(joinBatch.commit());
+  await assertSucceeds(joinHouseholdSecondMember('uid_marta', 'h1', 'INC29B', 'Marta'));
 
   // 1) Rápido inicial
   const rapidBatch = dbAlex.batch();
@@ -3182,13 +3137,1246 @@ test('29. updateSettings writeBatch exacto (Rápido -> Detallado, expectedMonth 
   );
 });
 
+test('30. Reglas de reparto de gastos (expenseSplitRules) y splitRule en plantillas recurrentes', async () => {
+  await seedHouseholdPhaseA('uid_alex', 'h1', 'SNT26A');
+  const ts = firebase.firestore.FieldValue.serverTimestamp();
+  const dbAlex = dbForUser('uid_alex', true);
+  const dbMarta = dbForUser('uid_marta', true);
+  const dbIntruder = dbForUser('uid_intruder', true);
 
+  await assertSucceeds(joinHouseholdSecondMember('uid_marta', 'h1', 'SNT26A', 'Marta'));
 
+  // 1) Miembro puede guardar expenseSplitRules válidas (defaultRule + excepciones por categoría)
+  await assertSucceeds(
+    dbAlex.doc('households/h1').update({
+      expenseSplitRules: {
+        defaultRule: 'equal',
+        byCategory: {
+          alquiler: 'income',
+          cat_guarderia: 'income',
+        },
+        updatedBy: 'uid_alex',
+        updatedAt: '2026-11-30T10:00:00.000Z',
+      },
+      updatedAt: ts,
+    })
+  );
 
+  // 2) Pareja puede actualizar a null o modificar excepciones con su propio updatedBy
+  await assertSucceeds(
+    dbMarta.doc('households/h1').update({
+      expenseSplitRules: {
+        defaultRule: 'equal',
+        byCategory: { alquiler: 'income' },
+        updatedBy: 'uid_marta',
+        updatedAt: '2026-11-30T10:05:00.000Z',
+      },
+      updatedAt: ts,
+    })
+  );
 
+  // 3) Rechazos obligatorios: regla inválida, updatedBy suplantado, intruso
+  await assertFails(
+    dbAlex.doc('households/h1').update({
+      expenseSplitRules: {
+        defaultRule: 'invalida',
+        byCategory: {},
+        updatedBy: 'uid_alex',
+        updatedAt: '2026-11-30T10:10:00.000Z',
+      },
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    dbAlex.doc('households/h1').update({
+      expenseSplitRules: {
+        defaultRule: 'equal',
+        byCategory: { alquiler: 'otra_regla' },
+        updatedBy: 'uid_alex',
+        updatedAt: '2026-11-30T10:10:00.000Z',
+      },
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    dbMarta.doc('households/h1').update({
+      expenseSplitRules: {
+        defaultRule: 'equal',
+        byCategory: { alquiler: 'income' },
+        updatedBy: 'uid_alex',
+        updatedAt: '2026-11-30T10:10:00.000Z',
+      },
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    dbIntruder.doc('households/h1').update({
+      expenseSplitRules: {
+        defaultRule: 'equal',
+        byCategory: { alquiler: 'income' },
+        updatedBy: 'uid_intruder',
+        updatedAt: '2026-11-30T10:10:00.000Z',
+      },
+      updatedAt: ts,
+    })
+  );
 
+  // 4) Plantilla recurrente con splitRule válido ('category' | 'equal' | 'income') incluso en Cuenta común
+  await assertSucceeds(
+    dbAlex.doc('households/h1/recurring/rec_split_rule').set({
+      concept: 'Luz',
+      category: 'luz',
+      amount: 100,
+      frequency: 'mensual',
+      dayOfMonth: 10,
+      startMonth: '2026-11',
+      splitOverride: null,
+      splitRule: 'income',
+      paidByDefault: 'cuenta_comun',
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    dbMarta.doc('households/h1/recurring/rec_split_rule').update({
+      splitRule: 'equal',
+      splitOverride: null,
+      updatedAt: ts,
+    })
+  );
 
+  // 5) splitRule inválido en plantilla -> rechazado
+  await assertFails(
+    dbAlex.doc('households/h1/recurring/rec_split_rule').update({
+      splitRule: 'custom_pct',
+      updatedAt: ts,
+    })
+  );
+});
 
+// ─── 31. Regresión: Hogar existente representativo con campos acumulados (límite de expresiones CEL) ─
+test('31. Regresión hogar existente acumulado: Rápido, Detallado (ambos miembros), reglas 50/50 y Según salarios en lote atómico, preservación y seguridad', async () => {
+  const ts = firebase.firestore.FieldValue.serverTimestamp();
+  const dbAlex = dbForUser('uid_alex', true);
+  const dbMarta = dbForUser('uid_marta', true);
+  const dbUnverified = dbForUser('uid_alex', false);
+  const dbIntruder = dbForUser('uid_intruder', true);
+
+  // Hogar existente representativo con TODOS los campos acumulados de uso real
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    const nowTs = firebase.firestore.Timestamp.now();
+    await adminDb.doc('households/h_legacy').set({
+      name: 'Casa Ficticia Existente',
+      memberUids: ['uid_alex', 'uid_marta'],
+      inviteCode: 'LEG31A',
+      settings: {
+        splitMode: 'income',
+        presetA: 50,
+        presetB: 50,
+        incomeA: 2100,
+        incomeB: 1650,
+        currency: 'EUR',
+      },
+      incomeConfig: {
+        memberA: {
+          mode: 'detallada',
+          quickMonthlyNet: 1800,
+          ordinaryPayAmount: 1800,
+          ordinaryPayCount: 12,
+          extraPaychecks: [
+            { id: 'ex_verano', label: 'Verano', amount: 1800, expectedMonth: 6 },
+            { id: 'ex_navidad', label: 'Navidad', amount: 1800, expectedMonth: 12 },
+          ],
+          otherIncomes: [
+            {
+              id: 'oth_1',
+              concept: 'Bonus',
+              amount: 600,
+              frequency: 'anual',
+              kind: 'puntual_o_incierto',
+              includeInAnnualEstimate: false,
+            },
+          ],
+        },
+        memberB: {
+          mode: 'detallada',
+          quickMonthlyNet: 1500,
+          ordinaryPayAmount: 1500,
+          ordinaryPayCount: 12,
+          extraPaychecks: [{ id: 'ex_b1', label: 'Extra verano', amount: 900, expectedMonth: 6 }],
+          otherIncomes: [
+            {
+              id: 'oth_b1',
+              concept: 'Clases',
+              amount: 150,
+              frequency: 'mensual',
+              kind: 'recurrente',
+              includeInAnnualEstimate: true,
+            },
+          ],
+        },
+        updatedBy: 'uid_alex',
+        updatedAt: '2026-11-20T10:00:00.000Z',
+      },
+      expenseSplitRules: {
+        defaultRule: 'equal',
+        byCategory: { alquiler: 'income', supermercado: 'equal' },
+        updatedBy: 'uid_alex',
+        updatedAt: '2026-11-21T10:00:00.000Z',
+      },
+      habitualSavingsPlan: {
+        monthlyAmount: 400,
+        priorityGoalIds: ['g_colchon', 'g_viajes'],
+        updatedBy: 'uid_alex',
+        updatedAt: '2026-11-22T10:00:00.000Z',
+      },
+      csvKeywords: {
+        alquiler: 'alquiler, casero',
+        luz: 'endesa, iberdrola',
+        agua: 'aigues, agua',
+        gas: 'naturgy, gas',
+        internet: 'digi, fibra',
+        movil: 'pepephone, movil',
+        suscripciones: 'netflix, spotify',
+        seguros: 'mapfre, seguro',
+        comunidad: 'comunidad',
+        supermercado: 'mercadona, lidl, bonpreu',
+        transporte: 'renfe, metro, repsol',
+        ocio: 'cine, restaurante',
+        otros: 'varios',
+      },
+      categoryColors: {
+        alquiler: '#1E293B',
+        luz: '#F59E0B',
+        agua: '#0EA5E9',
+        gas: '#F97316',
+        internet: '#6366F1',
+        movil: '#8B5CF6',
+        suscripciones: '#EC4899',
+        seguros: '#14B8A6',
+        comunidad: '#64748B',
+        supermercado: '#10B981',
+        transporte: '#3B82F6',
+        ocio: '#F43F5E',
+        otros: '#94A3B8',
+      },
+      commonAccountPlannedCategories: ['supermercado', 'ocio', 'transporte'],
+      commonAccountManualBalance: {
+        amount: 1250.5,
+        referenceDate: '2026-11-28',
+        updatedBy: 'uid_alex',
+        updatedAt: '2026-11-28T09:00:00.000Z',
+      },
+      mudanzaCompleted: true,
+      mudanzaCompletedAt: '2026-10-15T18:00:00.000Z',
+      mudanzaCompletedBy: 'uid_alex',
+      seedPending: false,
+      recurringSeedVersion: 2,
+      createdAt: nowTs,
+      updatedAt: nowTs,
+    });
+  });
+
+  // 1) Guardar ingresos en Rápido (writeBatch exacto: update households/{hid} + set activity)
+  const batchRapid = dbAlex.batch();
+  batchRapid.update(dbAlex.doc('households/h_legacy'), {
+    settings: {
+      splitMode: 'income',
+      presetA: 50,
+      presetB: 50,
+      incomeA: 2000,
+      incomeB: 1600,
+      currency: 'EUR',
+    },
+    incomeConfig: {
+      memberA: {
+        mode: 'rapida',
+        quickMonthlyNet: 2000,
+        ordinaryPayAmount: 1800,
+        ordinaryPayCount: 12,
+        extraPaychecks: [{ id: 'ex_verano', label: 'Verano', amount: 1800, expectedMonth: 6 }],
+        otherIncomes: [],
+      },
+      memberB: {
+        mode: 'rapida',
+        quickMonthlyNet: 1600,
+        ordinaryPayAmount: 1500,
+        ordinaryPayCount: 12,
+        extraPaychecks: [],
+        otherIncomes: [],
+      },
+      updatedBy: 'uid_alex',
+      updatedAt: '2026-11-30T11:00:00.000Z',
+    },
+    updatedAt: ts,
+  });
+  batchRapid.set(dbAlex.doc('households/h_legacy/activity/act_legacy_rapid'), {
+    uid: 'uid_alex',
+    actorName: 'Alex',
+    action: 'update',
+    entity: 'reparto',
+    entityId: 'h_legacy',
+    summary: 'Actualizó el reparto a 55,6% / 44,4% (proporcional a ingresos)',
+    timestamp: ts,
+  });
+  await assertSucceeds(batchRapid.commit());
+
+  // 2) Guardar ingresos en Detallado con AMBOS miembros en detallada + pagas extras + otros ingresos (peor caso CEL)
+  const detailedBothConfig = {
+    memberA: {
+      mode: 'detallada',
+      quickMonthlyNet: 2000,
+      ordinaryPayAmount: 1900,
+      ordinaryPayCount: 12,
+      extraPaychecks: [
+        { id: 'ex_a1', label: 'Verano', amount: 1900, expectedMonth: 6 },
+        { id: 'ex_a2', label: 'Navidad', amount: 1900, expectedMonth: null },
+      ],
+      otherIncomes: [
+        {
+          id: 'oth_a1',
+          concept: 'Bonus anual',
+          amount: 1200,
+          frequency: 'anual',
+          kind: 'puntual_o_incierto',
+          includeInAnnualEstimate: true,
+        },
+      ],
+    },
+    memberB: {
+      mode: 'detallada',
+      quickMonthlyNet: 1600,
+      ordinaryPayAmount: 1550,
+      ordinaryPayCount: 12,
+      extraPaychecks: [
+        { id: 'ex_b1', label: 'Verano B', amount: 1550, expectedMonth: 6 },
+        { id: 'ex_b2', label: 'Navidad B', amount: 1550, expectedMonth: 12 },
+      ],
+      otherIncomes: [
+        {
+          id: 'oth_b1',
+          concept: 'Alquiler plaza',
+          amount: 80,
+          frequency: 'mensual',
+          kind: 'recurrente',
+          includeInAnnualEstimate: true,
+        },
+      ],
+    },
+    updatedBy: 'uid_marta',
+    updatedAt: '2026-11-30T11:05:00.000Z',
+  };
+  const batchDetailed = dbMarta.batch();
+  batchDetailed.update(dbMarta.doc('households/h_legacy'), {
+    settings: {
+      splitMode: 'income',
+      presetA: 50,
+      presetB: 50,
+      incomeA: 2316.67,
+      incomeB: 1888.33,
+      currency: 'EUR',
+    },
+    incomeConfig: detailedBothConfig,
+    updatedAt: ts,
+  });
+  batchDetailed.set(dbMarta.doc('households/h_legacy/activity/act_legacy_detailed'), {
+    uid: 'uid_marta',
+    actorName: 'Marta',
+    action: 'update',
+    entity: 'reparto',
+    entityId: 'h_legacy',
+    summary: 'Actualizó el reparto a 55,1% / 44,9% (proporcional a ingresos)',
+    timestamp: ts,
+  });
+  await assertSucceeds(batchDetailed.commit());
+
+  // 3a) Guardar regla de categoría: 50/50 (equal) en lote atómico
+  const batchRuleEqual = dbAlex.batch();
+  batchRuleEqual.update(dbAlex.doc('households/h_legacy'), {
+    expenseSplitRules: {
+      defaultRule: 'equal',
+      byCategory: { alquiler: 'equal' },
+      updatedBy: 'uid_alex',
+      updatedAt: '2026-11-30T11:10:00.000Z',
+    },
+    updatedAt: ts,
+  });
+  batchRuleEqual.set(dbAlex.doc('households/h_legacy/activity/act_legacy_rule_eq'), {
+    uid: 'uid_alex',
+    actorName: 'Alex',
+    action: 'update',
+    entity: 'reparto',
+    entityId: 'h_legacy',
+    summary: 'Actualizó las reglas de reparto de gastos (por defecto A medias 50/50, 1 excepción)',
+    timestamp: ts,
+  });
+  await assertSucceeds(batchRuleEqual.commit());
+
+  // 3b) Guardar regla de categoría: Según salarios (income) en lote atómico
+  const batchRuleIncome = dbMarta.batch();
+  batchRuleIncome.update(dbMarta.doc('households/h_legacy'), {
+    expenseSplitRules: {
+      defaultRule: 'equal',
+      byCategory: { alquiler: 'income', cat_guarderia: 'income' },
+      updatedBy: 'uid_marta',
+      updatedAt: '2026-11-30T11:15:00.000Z',
+    },
+    updatedAt: ts,
+  });
+  batchRuleIncome.set(dbMarta.doc('households/h_legacy/activity/act_legacy_rule_inc'), {
+    uid: 'uid_marta',
+    actorName: 'Marta',
+    action: 'update',
+    entity: 'reparto',
+    entityId: 'h_legacy',
+    summary: 'Actualizó las reglas de reparto de gastos (por defecto A medias 50/50, 2 excepciones)',
+    timestamp: ts,
+  });
+  await assertSucceeds(batchRuleIncome.commit());
+
+  // 4) Otros updates del hogar existente acumulado también deben pasar (p. ej. csvKeywords, categoryColors, habitualSavingsPlan, mudanza)
+  await assertSucceeds(
+    dbAlex.doc('households/h_legacy').update({
+      habitualSavingsPlan: {
+        monthlyAmount: 450,
+        priorityGoalIds: ['g_colchon'],
+        updatedBy: 'uid_alex',
+        updatedAt: '2026-11-30T11:20:00.000Z',
+      },
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    dbAlex.doc('households/h_legacy').update({
+      categoryColors: {
+        alquiler: '#1E293B',
+        luz: '#F59E0B',
+        agua: '#0EA5E9',
+        gas: '#F97316',
+        internet: '#6366F1',
+        movil: '#8B5CF6',
+        suscripciones: '#EC4899',
+        seguros: '#14B8A6',
+        comunidad: '#64748B',
+        supermercado: '#059669',
+        transporte: '#3B82F6',
+        ocio: '#F43F5E',
+        otros: '#94A3B8',
+      },
+      updatedAt: ts,
+    })
+  );
+
+  // 5) Preservación de campos intactos tras los 3 guardados
+  const snap = await assertSucceeds(dbAlex.doc('households/h_legacy').get());
+  const data = snap.data() as Record<string, any>;
+  assert.equal(data.settings.incomeA, 2316.67);
+  assert.equal(data.incomeConfig.memberA.mode, 'detallada');
+  assert.equal(data.incomeConfig.memberB.mode, 'detallada');
+  assert.equal(data.expenseSplitRules.byCategory.alquiler, 'income');
+  assert.equal(data.expenseSplitRules.byCategory.cat_guarderia, 'income');
+  assert.equal(data.habitualSavingsPlan.monthlyAmount, 450);
+  assert.equal(data.mudanzaCompleted, true);
+  assert.equal(data.commonAccountManualBalance.amount, 1250.5);
+
+  // 6) Rechazos de seguridad estrictos sobre hogar existente
+  // 6a) Correo no verificado
+  await assertFails(
+    dbUnverified.doc('households/h_legacy').update({
+      expenseSplitRules: {
+        defaultRule: 'equal',
+        byCategory: {},
+        updatedBy: 'uid_alex',
+        updatedAt: '2026-11-30T11:25:00.000Z',
+      },
+      updatedAt: ts,
+    })
+  );
+  // 6b) Intruso no miembro
+  await assertFails(
+    dbIntruder.doc('households/h_legacy').update({
+      expenseSplitRules: {
+        defaultRule: 'equal',
+        byCategory: {},
+        updatedBy: 'uid_intruder',
+        updatedAt: '2026-11-30T11:25:00.000Z',
+      },
+      updatedAt: ts,
+    })
+  );
+  // 6c) Mezclar settings + expenseSplitRules en un mismo update (ramas separadas)
+  await assertFails(
+    dbAlex.doc('households/h_legacy').update({
+      settings: {
+        splitMode: 'income',
+        presetA: 50,
+        presetB: 50,
+        incomeA: 2000,
+        incomeB: 1600,
+        currency: 'EUR',
+      },
+      expenseSplitRules: {
+        defaultRule: 'equal',
+        byCategory: {},
+        updatedBy: 'uid_alex',
+        updatedAt: '2026-11-30T11:25:00.000Z',
+      },
+      updatedAt: ts,
+    })
+  );
+  // 6d) Inyectar clave desconocida de nivel superior
+  await assertFails(
+    dbAlex.doc('households/h_legacy').update({
+      expenseSplitRules: {
+        defaultRule: 'equal',
+        byCategory: {},
+        updatedBy: 'uid_alex',
+        updatedAt: '2026-11-30T11:25:00.000Z',
+      },
+      campoInventado: true,
+      updatedAt: ts,
+    })
+  );
+  // 6e) Modificar createdAt
+  await assertFails(
+    dbAlex.doc('households/h_legacy').update({
+      name: 'Nuevo nombre',
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  // 6f) Suplantar updatedBy en expenseSplitRules e incomeConfig
+  await assertFails(
+    dbAlex.doc('households/h_legacy').update({
+      expenseSplitRules: {
+        defaultRule: 'income',
+        byCategory: {},
+        updatedBy: 'uid_marta',
+        updatedAt: '2026-11-30T11:25:00.000Z',
+      },
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    dbAlex.doc('households/h_legacy').update({
+      incomeConfig: {
+        ...detailedBothConfig,
+        updatedBy: 'uid_marta',
+        updatedAt: '2026-11-30T11:25:00.000Z',
+      },
+      updatedAt: ts,
+    })
+  );
+  // 6g) Valor inválido en byCategory
+  await assertFails(
+    dbAlex.doc('households/h_legacy').update({
+      expenseSplitRules: {
+        defaultRule: 'equal',
+        byCategory: { alquiler: 'mitad' },
+        updatedBy: 'uid_alex',
+        updatedAt: '2026-11-30T11:25:00.000Z',
+      },
+      updatedAt: ts,
+    })
+  );
+  // 6h) presetA + presetB != 100
+  await assertFails(
+    dbAlex.doc('households/h_legacy').update({
+      settings: {
+        splitMode: 'preset',
+        presetA: 55,
+        presetB: 50,
+        incomeA: 2000,
+        incomeB: 1600,
+        currency: 'EUR',
+      },
+      updatedAt: ts,
+    })
+  );
+  // 6i) Borrar campos mediante FieldValue.delete() rechazado (requeridos y opcionales)
+  const del = firebase.firestore.FieldValue.delete();
+  await assertFails(dbAlex.doc('households/h_legacy').update({ settings: del, updatedAt: ts }));
+  await assertFails(dbAlex.doc('households/h_legacy').update({ incomeConfig: del, updatedAt: ts }));
+  await assertFails(dbAlex.doc('households/h_legacy').update({ expenseSplitRules: del, updatedAt: ts }));
+  await assertFails(dbAlex.doc('households/h_legacy').update({ createdAt: del, updatedAt: ts }));
+  // 6j) Falta clave requerida dentro de settings o expenseSplitRules -> rechazado
+  await assertFails(
+    dbAlex.doc('households/h_legacy').update({
+      settings: {
+        splitMode: 'income',
+        presetA: 50,
+        presetB: 50,
+        incomeA: 2000,
+        incomeB: 1600,
+      },
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    dbAlex.doc('households/h_legacy').update({
+      expenseSplitRules: {
+        defaultRule: 'equal',
+        updatedBy: 'uid_alex',
+        updatedAt: '2026-11-30T11:25:00.000Z',
+      },
+      updatedAt: ts,
+    })
+  );
+});
+
+// ─── 29. Lectura de documentos inexistentes en transacción de cierre de Compra ─
+test('29. Cierre de Compra — getDoc sobre tx_chk y shoppingCheckouts inexistentes permitido a miembros, privados siguen protegidos', async () => {
+  await seedHouseholdPhaseA('uid_alex', 'h1', 'SNT26A');
+  await joinHouseholdSecondMember('uid_marta', 'h1', 'SNT26A');
+  const ts = firebase.firestore.FieldValue.serverTimestamp();
+  const dbAlex = dbForUser('uid_alex', true);
+  const dbMarta = dbForUser('uid_marta', true);
+  const dbIntruder = dbForUser('uid_intruder', true);
+
+  // Lectura previa de transacción real (commitShoppingCheckoutPhase1) cuando los docs aún no existen
+  await assertSucceeds(dbAlex.doc('households/h1/transactions/tx_chk_new_001').get());
+  await assertSucceeds(dbAlex.doc('households/h1/shoppingCheckouts/chk_new_001').get());
+  await assertSucceeds(dbMarta.doc('households/h1/transactions/tx_chk_new_001').get());
+  await assertSucceeds(dbMarta.doc('households/h1/shoppingCheckouts/chk_new_001').get());
+
+  // Intruso nunca puede leer ni siquiera documentos inexistentes del hogar ajeno
+  await assertFails(dbIntruder.doc('households/h1/transactions/tx_chk_new_001').get());
+  await assertFails(dbIntruder.doc('households/h1/shoppingCheckouts/chk_new_001').get());
+
+  // Si el documento existe y es privado, la pareja sigue sin poder leerlo
+  const privBatch = dbAlex.batch();
+  privBatch.set(dbAlex.doc('households/h1/transactions/tx_chk_priv_999'), {
+    monthKey: '2026-11',
+    concept: 'Compra privada',
+    category: 'supermercado',
+    amount: 24.5,
+    date: '2026-11-22',
+    paidBy: 'uid_alex',
+    recurringId: null,
+    splitPctA: 100,
+    isSettlement: false,
+    settlementTo: '',
+    isPrivate: true,
+    createdBy: 'uid_alex',
+    notes: '',
+    createdAt: ts,
+    updatedAt: ts,
+  });
+  privBatch.set(dbAlex.doc('households/h1/shoppingCheckouts/chk_priv_999'), {
+    expenseId: 'tx_chk_priv_999',
+    monthKey: '2026-11',
+    amount: 0,
+    concept: 'Compra privada',
+    pendingItemIds: ['item_1'],
+    totalItemCount: 1,
+    isPrivate: true,
+    createdBy: 'uid_alex',
+    createdAt: ts,
+    updatedAt: ts,
+  });
+  await assertSucceeds(privBatch.commit());
+
+  await assertSucceeds(dbAlex.doc('households/h1/transactions/tx_chk_priv_999').get());
+  await assertSucceeds(dbAlex.doc('households/h1/shoppingCheckouts/chk_priv_999').get());
+  await assertFails(dbMarta.doc('households/h1/transactions/tx_chk_priv_999').get());
+  await assertFails(dbMarta.doc('households/h1/shoppingCheckouts/chk_priv_999').get());
+});
+
+// ─── 30. Saldos iniciales de Cuenta común / Cuenta de ahorro y accountMovements ─
+test('30. Cuentas compartidas — openingBalance acotado y accountMovements con autoría separada y bloqueo de mes cerrado', async () => {
+  await seedHouseholdPhaseA('uid_alex', 'h1', 'SNT26A');
+  await joinHouseholdSecondMember('uid_marta', 'h1', 'SNT26A');
+  const ts = firebase.firestore.FieldValue.serverTimestamp();
+  const dbAlex = dbForUser('uid_alex', true);
+  const dbMarta = dbForUser('uid_marta', true);
+  const dbIntruder = dbForUser('uid_intruder', true);
+
+  // 1) Configurar saldo inicial de Cuenta común y Cuenta de ahorro (acotado)
+  await assertSucceeds(
+    dbAlex.doc('households/h1').update({
+      commonAccountOpeningBalance: {
+        amount: 650.5,
+        referenceDate: '2026-11-01',
+        sameDayPolicy: 'included_in_opening',
+        configuredBy: 'uid_alex',
+        configuredAt: '2026-11-01T10:00:00.000Z',
+      },
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    dbMarta.doc('households/h1').update({
+      savingsAccountOpeningBalance: {
+        amount: 1500,
+        referenceDate: '2026-11-01',
+        sameDayPolicy: 'count_after_opening',
+        configuredBy: 'uid_marta',
+        configuredAt: '2026-11-01T10:05:00.000Z',
+      },
+      updatedAt: ts,
+    })
+  );
+
+  // Rechazar suplantación de configuredBy, política inválida o campos extra
+  await assertFails(
+    dbAlex.doc('households/h1').update({
+      commonAccountOpeningBalance: {
+        amount: 500,
+        referenceDate: '2026-11-01',
+        sameDayPolicy: 'included_in_opening',
+        configuredBy: 'uid_marta',
+        configuredAt: '2026-11-01T10:00:00.000Z',
+      },
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    dbAlex.doc('households/h1').update({
+      savingsAccountOpeningBalance: {
+        amount: 500,
+        referenceDate: '2026-11-01',
+        sameDayPolicy: 'otra_politica',
+        configuredBy: 'uid_alex',
+        configuredAt: '2026-11-01T10:00:00.000Z',
+      },
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    dbAlex.doc('households/h1').update({
+      commonAccountOpeningBalance: {
+        amount: 100,
+        referenceDate: '2026-11-01',
+        sameDayPolicy: 'included_in_opening',
+        configuredBy: 'uid_alex',
+        configuredAt: '2026-11-01T10:00:00.000Z',
+      },
+      name: 'Cambio mezclado prohibido',
+      updatedAt: ts,
+    })
+  );
+
+  // Permitir restablecer a null
+  await assertSucceeds(
+    dbAlex.doc('households/h1').update({
+      commonAccountOpeningBalance: null,
+      updatedAt: ts,
+    })
+  );
+
+  // 2) accountMovements: aportación propia y aportación registrada por pareja (Avanzado)
+  await assertSucceeds(
+    dbAlex.doc('households/h1/accountMovements/amv_test_000001').set({
+      account: 'cuenta_comun',
+      kind: 'aportacion',
+      amount: 420.25,
+      date: '2026-11-05',
+      monthKey: '2026-11',
+      contributorUid: 'uid_alex',
+      recordedByUid: 'uid_alex',
+      note: 'Transferencia mes',
+      createdAt: ts,
+    })
+  );
+  await assertSucceeds(
+    dbAlex.doc('households/h1/accountMovements/amv_test_000002').set({
+      account: 'ahorro',
+      kind: 'aportacion',
+      amount: 250,
+      date: '2026-11-06',
+      monthKey: '2026-11',
+      contributorUid: 'uid_marta',
+      recordedByUid: 'uid_alex',
+      note: 'Anotado por Alex en Avanzado',
+      createdAt: ts,
+    })
+  );
+  await assertSucceeds(
+    dbMarta.doc('households/h1/accountMovements/amv_test_000003').set({
+      account: 'ahorro',
+      kind: 'retirada',
+      amount: 100,
+      date: '2026-11-08',
+      monthKey: '2026-11',
+      contributorUid: 'uid_marta',
+      recordedByUid: 'uid_marta',
+      note: 'Imprevisto',
+      createdAt: ts,
+    })
+  );
+
+  // Lectura permitida a miembros, denegada a intruso
+  await assertSucceeds(dbMarta.collection('households/h1/accountMovements').get());
+  await assertFails(dbIntruder.collection('households/h1/accountMovements').get());
+
+  // Rechazos: suplantar recordedByUid, contributorUid fuera del hogar, monthKey inconsistente, importe <= 0, update prohibido
+  await assertFails(
+    dbAlex.doc('households/h1/accountMovements/amv_bad_000001').set({
+      account: 'cuenta_comun',
+      kind: 'aportacion',
+      amount: 100,
+      date: '2026-11-05',
+      monthKey: '2026-11',
+      contributorUid: 'uid_marta',
+      recordedByUid: 'uid_marta',
+      note: '',
+      createdAt: ts,
+    })
+  );
+  await assertFails(
+    dbAlex.doc('households/h1/accountMovements/amv_bad_000002').set({
+      account: 'cuenta_comun',
+      kind: 'aportacion',
+      amount: 100,
+      date: '2026-11-05',
+      monthKey: '2026-11',
+      contributorUid: 'uid_intruder',
+      recordedByUid: 'uid_alex',
+      note: '',
+      createdAt: ts,
+    })
+  );
+  await assertFails(
+    dbAlex.doc('households/h1/accountMovements/amv_bad_000003').set({
+      account: 'cuenta_comun',
+      kind: 'aportacion',
+      amount: 100,
+      date: '2026-11-05',
+      monthKey: '2026-10',
+      contributorUid: 'uid_alex',
+      recordedByUid: 'uid_alex',
+      note: '',
+      createdAt: ts,
+    })
+  );
+  await assertFails(
+    dbAlex.doc('households/h1/accountMovements/amv_bad_000004').set({
+      account: 'ahorro',
+      kind: 'aportacion',
+      amount: 0,
+      date: '2026-11-05',
+      monthKey: '2026-11',
+      contributorUid: 'uid_alex',
+      recordedByUid: 'uid_alex',
+      note: '',
+      createdAt: ts,
+    })
+  );
+  await assertFails(
+    dbAlex.doc('households/h1/accountMovements/amv_test_000001').update({
+      amount: 999,
+    })
+  );
+
+  // Cerrar el mes 2026-11: impide crear o borrar accountMovements de ese mes
+  await assertSucceeds(
+    dbAlex.doc('households/h1/monthClosures/2026-11').set({
+      monthKey: '2026-11',
+      closedAt: ts,
+      closedBy: 'uid_alex',
+      totalSpent: 0,
+      balanceSummary: 'En paz',
+    })
+  );
+  await assertFails(
+    dbAlex.doc('households/h1/accountMovements/amv_closed_0001').set({
+      account: 'cuenta_comun',
+      kind: 'aportacion',
+      amount: 50,
+      date: '2026-11-20',
+      monthKey: '2026-11',
+      contributorUid: 'uid_alex',
+      recordedByUid: 'uid_alex',
+      note: '',
+      createdAt: ts,
+    })
+  );
+  await assertFails(dbAlex.doc('households/h1/accountMovements/amv_test_000001').delete());
+
+  // En un mes abierto sí se puede crear y borrar
+  await assertSucceeds(
+    dbAlex.doc('households/h1/accountMovements/amv_open_000001').set({
+      account: 'ahorro',
+      kind: 'aportacion',
+      amount: 80,
+      date: '2026-12-01',
+      monthKey: '2026-12',
+      contributorUid: 'uid_alex',
+      recordedByUid: 'uid_alex',
+      note: '',
+      createdAt: ts,
+    })
+  );
+  await assertSucceeds(dbMarta.doc('households/h1/accountMovements/amv_open_000001').delete());
+});
+
+test('31. accountMovements con origen explícito "other" (Otros): aportación sin UID ficticio, rechaza retiradas o UID falso y respeta meses cerrados', async () => {
+  await seedHouseholdPhaseA('uid_alex', 'h1', 'SNT26A');
+  await joinHouseholdSecondMember('uid_marta', 'h1', 'SNT26A');
+  const ts = firebase.firestore.FieldValue.serverTimestamp();
+  const dbAlex = dbForUser('uid_alex', true);
+  const dbIntruder = dbForUser('uid_intruder', true);
+
+  // Aportación válida de Otros a Cuenta común y a Cuenta de ahorro (contributorUid vacío)
+  await assertSucceeds(
+    dbAlex.doc('households/h1/accountMovements/amv_other_0001').set({
+      account: 'cuenta_comun',
+      kind: 'aportacion',
+      amount: 100,
+      date: '2026-12-05',
+      monthKey: '2026-12',
+      contributorOrigin: 'other',
+      contributorUid: '',
+      recordedByUid: 'uid_alex',
+      note: 'Regalo familiar',
+      createdAt: ts,
+    })
+  );
+  await assertSucceeds(
+    dbAlex.doc('households/h1/accountMovements/amv_other_0002').set({
+      account: 'ahorro',
+      kind: 'aportacion',
+      amount: 100,
+      date: '2026-12-06',
+      monthKey: '2026-12',
+      contributorOrigin: 'other',
+      contributorUid: '',
+      recordedByUid: 'uid_alex',
+      note: '',
+      createdAt: ts,
+    })
+  );
+
+  // Rechaza "other" con UID ficticio no vacío
+  await assertFails(
+    dbAlex.doc('households/h1/accountMovements/amv_other_bad1').set({
+      account: 'cuenta_comun',
+      kind: 'aportacion',
+      amount: 100,
+      date: '2026-12-05',
+      monthKey: '2026-12',
+      contributorOrigin: 'other',
+      contributorUid: 'uid_ficticio_otros',
+      recordedByUid: 'uid_alex',
+      note: '',
+      createdAt: ts,
+    })
+  );
+
+  // Rechaza "other" en retirada
+  await assertFails(
+    dbAlex.doc('households/h1/accountMovements/amv_other_bad2').set({
+      account: 'ahorro',
+      kind: 'retirada',
+      amount: 50,
+      date: '2026-12-05',
+      monthKey: '2026-12',
+      contributorOrigin: 'other',
+      contributorUid: '',
+      recordedByUid: 'uid_alex',
+      note: '',
+      createdAt: ts,
+    })
+  );
+
+  // Rechaza origen desconocido o intruso
+  await assertFails(
+    dbAlex.doc('households/h1/accountMovements/amv_other_bad3').set({
+      account: 'cuenta_comun',
+      kind: 'aportacion',
+      amount: 50,
+      date: '2026-12-05',
+      monthKey: '2026-12',
+      contributorOrigin: 'banco',
+      contributorUid: '',
+      recordedByUid: 'uid_alex',
+      note: '',
+      createdAt: ts,
+    })
+  );
+  await assertFails(
+    dbIntruder.doc('households/h1/accountMovements/amv_other_bad4').set({
+      account: 'cuenta_comun',
+      kind: 'aportacion',
+      amount: 50,
+      date: '2026-12-05',
+      monthKey: '2026-12',
+      contributorOrigin: 'other',
+      contributorUid: '',
+      recordedByUid: 'uid_intruder',
+      note: '',
+      createdAt: ts,
+    })
+  );
+});
+
+test('32. Recibos programados (chargeConfirmed) en transactions: confirmación permitida en mes abierto y bloqueada en mes cerrado', async () => {
+  await seedHouseholdPhaseA('uid_alex', 'h1', 'SNT26A');
+  await joinHouseholdSecondMember('uid_marta', 'h1', 'SNT26A');
+  const ts = firebase.firestore.FieldValue.serverTimestamp();
+  const dbAlex = dbForUser('uid_alex', true);
+  const dbMarta = dbForUser('uid_marta', true);
+
+  // Crear recibo programado con chargeConfirmed: false
+  await assertSucceeds(
+    dbAlex.doc('households/h1/transactions/rec_2026-12__rec_luz').set({
+      monthKey: '2026-12',
+      concept: 'Luz',
+      category: 'luz',
+      amount: 75,
+      date: '2026-12-10',
+      paidBy: 'cuenta_comun',
+      recurringId: 'rec_luz',
+      splitPctA: 50,
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: false,
+      createdBy: 'uid_alex',
+      notes: 'Generado desde plantilla recurrente',
+      chargeConfirmed: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Tipo no booleano en chargeConfirmed -> rechazado
+  await assertFails(
+    dbAlex.doc('households/h1/transactions/rec_2026-12__rec_luz').update({
+      chargeConfirmed: 'si',
+      updatedAt: ts,
+    })
+  );
+
+  // Confirmar cargo en mes abierto (puede hacerlo cualquier miembro del hogar) -> permitido
+  await assertSucceeds(
+    dbMarta.doc('households/h1/transactions/rec_2026-12__rec_luz').update({
+      chargeConfirmed: true,
+      updatedAt: ts,
+    })
+  );
+
+  // Cerrar el mes y crear otro recibo en 2026-11 antes de cerrarlo para comprobar bloqueo en mes cerrado
+  await assertSucceeds(
+    dbAlex.doc('households/h1/transactions/rec_2026-11__rec_agua').set({
+      monthKey: '2026-11',
+      concept: 'Agua',
+      category: 'agua',
+      amount: 40,
+      date: '2026-11-12',
+      paidBy: 'cuenta_comun',
+      recurringId: 'rec_agua',
+      splitPctA: 50,
+      isSettlement: false,
+      settlementTo: '',
+      isPrivate: false,
+      createdBy: 'uid_alex',
+      notes: 'Generado desde plantilla recurrente',
+      chargeConfirmed: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    dbAlex.doc('households/h1/monthClosures/2026-11').set({
+      monthKey: '2026-11',
+      totalSpent: 40,
+      paidA: 0,
+      paidB: 0,
+      paidComun: 40,
+      shareA: 20,
+      shareB: 20,
+      balanceA: 0,
+      settlementText: 'En paz',
+      closedBy: 'uid_alex',
+      closedAt: ts,
+    })
+  );
+  await assertFails(
+    dbAlex.doc('households/h1/transactions/rec_2026-11__rec_agua').update({
+      chargeConfirmed: true,
+      updatedAt: ts,
+    })
+  );
+});
+
+test('33. accountMovements — Edición auditada de aportaciones, cambio de cuenta/Otros, bloqueo de retiradas y meses cerrados (origen y destino)', async () => {
+  await seedHouseholdPhaseA('uid_alex', 'h1', 'SNT26A');
+  await joinHouseholdSecondMember('uid_marta', 'h1', 'SNT26A');
+  const ts = firebase.firestore.FieldValue.serverTimestamp();
+  const dbAlex = dbForUser('uid_alex', true);
+  const dbMarta = dbForUser('uid_marta', true);
+  const dbIntruder = dbForUser('uid_intruder', true);
+
+  // Crear aportación de 200 € en Cuenta común (diciembre) registrada por Alex
+  await assertSucceeds(
+    dbAlex.doc('households/h1/accountMovements/amv_edit_0001').set({
+      account: 'cuenta_comun',
+      kind: 'aportacion',
+      amount: 200,
+      date: '2026-12-04',
+      monthKey: '2026-12',
+      contributorOrigin: 'member',
+      contributorUid: 'uid_alex',
+      recordedByUid: 'uid_alex',
+      note: 'Inicial',
+      createdAt: ts,
+    })
+  );
+
+  // Crear retirada en Cuenta de ahorro (no editable por regla)
+  await assertSucceeds(
+    dbAlex.doc('households/h1/accountMovements/amv_wdr_0001').set({
+      account: 'ahorro',
+      kind: 'retirada',
+      amount: 50,
+      date: '2026-12-04',
+      monthKey: '2026-12',
+      contributorOrigin: 'member',
+      contributorUid: 'uid_alex',
+      recordedByUid: 'uid_alex',
+      note: '',
+      createdAt: ts,
+    })
+  );
+
+  // Marta corrige 200 € -> 180 € y mueve a ahorro preservando recordedByUid y createdAt
+  await assertSucceeds(
+    dbMarta.doc('households/h1/accountMovements/amv_edit_0001').update({
+      account: 'ahorro',
+      amount: 180,
+      date: '2026-12-04',
+      monthKey: '2026-12',
+      contributorOrigin: 'member',
+      contributorUid: 'uid_alex',
+      note: 'Corregido y movido a ahorro',
+      updatedByUid: 'uid_marta',
+      updatedAt: ts,
+    })
+  );
+
+  // Alex cambia origen a "Otros" (contributorUid vacío) -> permitido
+  await assertSucceeds(
+    dbAlex.doc('households/h1/accountMovements/amv_edit_0001').update({
+      contributorOrigin: 'other',
+      contributorUid: '',
+      note: 'Regalo familiar',
+      updatedByUid: 'uid_alex',
+      updatedAt: ts,
+    })
+  );
+
+  // Rechaza sobrescribir recordedByUid original
+  await assertFails(
+    dbMarta.doc('households/h1/accountMovements/amv_edit_0001').update({
+      recordedByUid: 'uid_marta',
+      updatedByUid: 'uid_marta',
+      updatedAt: ts,
+    })
+  );
+
+  // Rechaza cambiar kind de aportacion a retirada
+  await assertFails(
+    dbAlex.doc('households/h1/accountMovements/amv_edit_0001').update({
+      kind: 'retirada',
+      updatedByUid: 'uid_alex',
+      updatedAt: ts,
+    })
+  );
+
+  // Rechaza editar una retirada existente
+  await assertFails(
+    dbAlex.doc('households/h1/accountMovements/amv_wdr_0001').update({
+      amount: 40,
+      updatedByUid: 'uid_alex',
+      updatedAt: ts,
+    })
+  );
+
+  // Rechaza suplantar updatedByUid o sin serverTimestamp
+  await assertFails(
+    dbAlex.doc('households/h1/accountMovements/amv_edit_0001').update({
+      amount: 170,
+      updatedByUid: 'uid_marta',
+      updatedAt: ts,
+    })
+  );
+
+  // Rechaza "other" con contributorUid no vacío
+  await assertFails(
+    dbAlex.doc('households/h1/accountMovements/amv_edit_0001').update({
+      contributorOrigin: 'other',
+      contributorUid: 'uid_alex',
+      updatedByUid: 'uid_alex',
+      updatedAt: ts,
+    })
+  );
+
+  // Rechaza intruso fuera del hogar
+  await assertFails(
+    dbIntruder.doc('households/h1/accountMovements/amv_edit_0001').update({
+      amount: 1,
+      updatedByUid: 'uid_intruder',
+      updatedAt: ts,
+    })
+  );
+
+  // Crear aportación en 2026-11 y cerrar 2026-11
+  await assertSucceeds(
+    dbAlex.doc('households/h1/accountMovements/amv_nov_0001').set({
+      account: 'cuenta_comun',
+      kind: 'aportacion',
+      amount: 100,
+      date: '2026-11-10',
+      monthKey: '2026-11',
+      contributorOrigin: 'member',
+      contributorUid: 'uid_alex',
+      recordedByUid: 'uid_alex',
+      note: '',
+      createdAt: ts,
+    })
+  );
+  await assertSucceeds(
+    dbAlex.doc('households/h1/monthClosures/2026-11').set({
+      monthKey: '2026-11',
+      totalSpent: 0,
+      paidA: 0,
+      paidB: 0,
+      paidComun: 0,
+      shareA: 0,
+      shareB: 0,
+      balanceA: 0,
+      settlementText: 'En paz',
+      closedBy: 'uid_alex',
+      closedAt: ts,
+    })
+  );
+
+  // Rechaza editar una aportación de un mes cerrado (mes origen cerrado)
+  await assertFails(
+    dbAlex.doc('households/h1/accountMovements/amv_nov_0001').update({
+      amount: 90,
+      date: '2026-12-06',
+      monthKey: '2026-12',
+      updatedByUid: 'uid_alex',
+      updatedAt: ts,
+    })
+  );
+
+  // Rechaza mover una aportación de un mes abierto a un mes cerrado (mes destino cerrado)
+  await assertFails(
+    dbAlex.doc('households/h1/accountMovements/amv_edit_0001').update({
+      date: '2026-11-20',
+      monthKey: '2026-11',
+      updatedByUid: 'uid_alex',
+      updatedAt: ts,
+    })
+  );
+
+  // Rechaza eliminar en mes cerrado
+  await assertFails(dbAlex.doc('households/h1/accountMovements/amv_nov_0001').delete());
+});
 
 
 

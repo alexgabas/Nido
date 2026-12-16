@@ -21,8 +21,11 @@ import {
 } from 'lucide-react';
 import { CategoryTag } from '../components/CategoryTag';
 import { DonutChart, MonthlyBarChart } from '../components/Charts';
+import { MyMonthlyContributionsBlock } from '../components/inicio/MyMonthlyContributionsBlock';
+import { AskNidoEntryCard, AskNidoModal } from '../components/mensual/AskNidoCard';
 import { ONBOARDING_SEEN_KEY, OnboardingWalkthrough } from '../components/OnboardingWalkthrough';
 import { useNido } from '../context/NidoContext';
+import type { AskNidoAction } from '../domain/askNido';
 import {
   buildLastBackupStorageKey,
   daysSinceLastBackup,
@@ -40,7 +43,6 @@ import {
   formatMonthLabelES,
   formatMonthShortES,
   getBudgetThresholdAlerts,
-  getCurrentMonthKeyLocal,
   getTodayLocalISO,
   getUpcomingCharges,
   getUpcomingChargesWithinDays,
@@ -49,12 +51,26 @@ import {
   roundCents,
   shiftMonthKey,
 } from '../domain/finance';
+import {
+  computeCommonAccountBalance,
+  computeMyMonthlyContributions,
+  computeSavingsAccountState,
+} from '../domain/accountBalances';
 import { computeCommonAccountRadar } from '../domain/commonAccountRadar';
 import { shouldShowPreviousMonthCloseReminder } from '../domain/guidedMonthClose';
 import { computeMonthlyPlanSummary } from '../domain/monthlyPlanning';
 import { isMudanzaCompleted } from '../domain/mudanzaStage';
+import {
+  evaluateMonthlySavingsPlan,
+  resolveEffectiveMonthSavingsPlan,
+} from '../domain/savingsPlan';
 import { toUserFriendlyErrorMessage } from '../services/firebase';
-import type { ExpenseCategory } from '../types/nido';
+import {
+  COMMON_ACCOUNT_ID,
+  type AccountMovementAccount,
+  type ExpenseCategory,
+  type MonthlySavingsPlan,
+} from '../types/nido';
 
 export const InicioView: React.FC = () => {
   const {
@@ -71,6 +87,7 @@ export const InicioView: React.FC = () => {
     setActiveTab,
     selectedMonthKey,
     setSelectedMonthKey,
+    navigateToMensualFromAskNido,
     openHabitualSetupInAvanzado,
     openGuidedMonthClose,
     currentMonthBudget,
@@ -82,6 +99,8 @@ export const InicioView: React.FC = () => {
     furnitureItems,
     goals,
     goalMovements,
+    accountMovements,
+    openContributionModal,
     shoppingItems,
     activity,
     categoryRegistry,
@@ -104,6 +123,7 @@ export const InicioView: React.FC = () => {
   const [savingIncomes, setSavingIncomes] = useState(false);
   const [incomeError, setIncomeError] = useState<string | null>(null);
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
+  const [askNidoOpen, setAskNidoOpen] = useState(false);
   const [dismissedCloseReminderMonth, setDismissedCloseReminderMonth] = useState<string | null>(null);
 
   useEffect(() => {
@@ -142,8 +162,59 @@ export const InicioView: React.FC = () => {
     }
   };
 
-  const todayISO = getTodayLocalISO();
-  const currentMonthKey = getCurrentMonthKeyLocal();
+  const [todayISO, setTodayISO] = useState<string>(() => getTodayLocalISO());
+  const currentMonthKey = todayISO.slice(0, 7);
+
+  // Actualiza el día/mes local si el usuario vuelve a Inicio en un nuevo día o cambio de mes
+  useEffect(() => {
+    const syncLocalDate = () => {
+      const next = getTodayLocalISO();
+      setTodayISO((prev) => (prev === next ? prev : next));
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncLocalDate();
+    };
+    window.addEventListener('focus', syncLocalDate);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', syncLocalDate);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  // Lectura puntual bajo demanda del plan de ahorro del mes actual (1 documento, sin listener permanente)
+  const [currentMonthSavedSavingsPlan, setCurrentMonthSavedSavingsPlan] =
+    useState<MonthlySavingsPlan | null>(null);
+  const [loadingCurrentSavingsPlan, setLoadingCurrentSavingsPlan] = useState(false);
+  const [savingsPlanLoadError, setSavingsPlanLoadError] = useState(false);
+
+  useEffect(() => {
+    if (!householdId) {
+      setCurrentMonthSavedSavingsPlan(null);
+      setLoadingCurrentSavingsPlan(false);
+      setSavingsPlanLoadError(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingCurrentSavingsPlan(true);
+    setSavingsPlanLoadError(false);
+    repo
+      .fetchSavingsPlan(householdId, currentMonthKey)
+      .then((plan) => {
+        if (cancelled) return;
+        setCurrentMonthSavedSavingsPlan(plan);
+        setLoadingCurrentSavingsPlan(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setCurrentMonthSavedSavingsPlan(null);
+        setLoadingCurrentSavingsPlan(false);
+        setSavingsPlanLoadError(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [householdId, currentMonthKey, repo]);
 
   const currentMonthTx = useMemo(
     () =>
@@ -165,13 +236,65 @@ export const InicioView: React.FC = () => {
 
   const activeGoals = useMemo(() => goals.filter((g) => !g.archived), [goals]);
 
+  const commonAccountBalance = useMemo(
+    () =>
+      computeCommonAccountBalance({
+        openingBalance: household?.commonAccountOpeningBalance ?? null,
+        transactions: recentTransactions.length > 0 ? recentTransactions : currentMonthTransactions,
+        accountMovements,
+        monthKey: currentMonthKey,
+        todayISO,
+        memberAUid: memberA?.uid || '',
+        memberBUid: memberB?.uid || '',
+      }),
+    [
+      household?.commonAccountOpeningBalance,
+      recentTransactions,
+      currentMonthTransactions,
+      accountMovements,
+      currentMonthKey,
+      todayISO,
+      memberA?.uid,
+      memberB?.uid,
+    ]
+  );
+
+  const savingsAccountState = useMemo(
+    () =>
+      computeSavingsAccountState({
+        openingBalance: household?.savingsAccountOpeningBalance ?? null,
+        accountMovements,
+        goals,
+        goalMovements,
+        habitualPlan: household?.habitualSavingsPlan ?? null,
+        monthKey: currentMonthKey,
+        todayISO,
+        memberAUid: memberA?.uid || '',
+        memberBUid: memberB?.uid || '',
+      }),
+    [
+      household?.savingsAccountOpeningBalance,
+      accountMovements,
+      goals,
+      goalMovements,
+      household?.habitualSavingsPlan,
+      currentMonthKey,
+      todayISO,
+      memberA?.uid,
+      memberB?.uid,
+    ]
+  );
+
   const totalSavings = useMemo(() => {
+    if (savingsAccountState.isConfigured && savingsAccountState.registeredBalance !== null) {
+      return savingsAccountState.registeredBalance;
+    }
     const activeGoalIds = new Set(activeGoals.map((g) => g.id));
     const total = goalMovements
       .filter((m) => activeGoalIds.has(m.goalId))
       .reduce((sum, m) => sum + (Number(m.amount) || 0), 0);
     return roundCents(Math.max(0, total));
-  }, [activeGoals, goalMovements]);
+  }, [savingsAccountState.isConfigured, savingsAccountState.registeredBalance, activeGoals, goalMovements]);
 
   const totalSavingsTarget = useMemo(
     () => roundCents(activeGoals.reduce((sum, g) => sum + Math.max(0, Number(g.targetAmount) || 0), 0)),
@@ -179,7 +302,9 @@ export const InicioView: React.FC = () => {
   );
 
   const savingsBarPct =
-    totalSavingsTarget > 0 ? Math.min(100, Math.round((totalSavings / totalSavingsTarget) * 100)) : 0;
+    totalSavingsTarget > 0
+      ? Math.min(100, Math.max(0, Math.round((totalSavings / totalSavingsTarget) * 100)))
+      : 0;
 
   // Resumen mensual coherente y previsión de Cuenta común (mismo cálculo en Sencillo y Avanzado)
   const monthlyPlanSummary = useMemo(
@@ -213,6 +338,9 @@ export const InicioView: React.FC = () => {
               : null,
           plannedCommonCategoryIds: household?.commonAccountPlannedCategories ?? [],
           categoryRegistry,
+          expenseSplitRules: household?.expenseSplitRules ?? null,
+          settings: household?.settings ?? null,
+          incomeConfig: household?.incomeConfig ?? null,
         }
       ),
     [
@@ -223,10 +351,75 @@ export const InicioView: React.FC = () => {
       todayISO,
       household?.commonAccountManualBalance,
       household?.commonAccountPlannedCategories,
+      household?.expenseSplitRules,
+      household?.settings,
+      household?.incomeConfig,
       currentMonthBudget,
       categoryRegistry,
     ]
   );
+
+  const currentMonthSavingsEvaluation = useMemo(() => {
+    const resolved = resolveEffectiveMonthSavingsPlan({
+      monthKey: currentMonthKey,
+      savedPlan: currentMonthSavedSavingsPlan,
+      habitualPlan: household?.habitualSavingsPlan,
+      goals,
+      movements: goalMovements,
+      refDateISO: todayISO,
+    });
+    return evaluateMonthlySavingsPlan({
+      monthKey: currentMonthKey,
+      plan: resolved.plan,
+      planSource: resolved.source,
+      goals,
+      movements: goalMovements,
+      refDateISO: todayISO,
+    });
+  }, [
+    currentMonthKey,
+    currentMonthSavedSavingsPlan,
+    household?.habitualSavingsPlan,
+    goals,
+    goalMovements,
+    todayISO,
+  ]);
+
+  const currentUid = currentUserProfile?.uid || currentMember?.uid || memberA?.uid || '';
+
+  const myMonthlyContributions = useMemo(
+    () =>
+      computeMyMonthlyContributions({
+        todayISO,
+        monthKey: currentMonthKey,
+        memberUid: currentUid,
+        memberAUid: memberA?.uid || '',
+        memberBUid: memberB?.uid || '',
+        hasPartner: Boolean(memberB?.uid),
+        effectiveSplitPctA,
+        commonAccountRadar: commonAccountSummary,
+        savingsEvaluation: currentMonthSavingsEvaluation,
+        accountMovements,
+      }),
+    [
+      todayISO,
+      currentMonthKey,
+      currentUid,
+      memberA?.uid,
+      memberB?.uid,
+      effectiveSplitPctA,
+      commonAccountSummary,
+      currentMonthSavingsEvaluation,
+      accountMovements,
+    ]
+  );
+
+  const handleOpenMyContribution = (destination: AccountMovementAccount) => {
+    openContributionModal({
+      initialDestination: destination,
+      initialContributorUid: currentUid || undefined,
+    });
+  };
 
   const spendBarPct =
     monthlyPlanSummary.estimatedCloseTotal > 0
@@ -411,6 +604,100 @@ export const InicioView: React.FC = () => {
 
   const shortNameA = memberA?.displayName?.split(' ')[0] || 'Persona A';
   const shortNameB = memberB?.displayName?.split(' ')[0] || 'Pareja';
+  const viewerIsMemberA = memberA ? currentMember?.uid === memberA.uid : true;
+  const closedMonthKeys = useMemo(
+    () => new Set(monthClosures.map((c) => c.monthKey)),
+    [monthClosures]
+  );
+
+  const handleAskNidoAction = (action: AskNidoAction) => {
+    if (action.type === 'open_ahorros') {
+      setActiveTab('ahorros');
+      return;
+    }
+    if (action.type === 'scroll_common_account') {
+      navigateToMensualFromAskNido({
+        monthKey: action.monthKey ?? currentMonthKey,
+        section: 'common_account',
+      });
+      return;
+    }
+    if (action.type === 'scroll_templates') {
+      navigateToMensualFromAskNido({
+        monthKey: action.monthKey ?? currentMonthKey,
+        section: 'plantillas',
+      });
+      return;
+    }
+    if (action.type === 'open_budget') {
+      navigateToMensualFromAskNido({
+        monthKey: action.monthKey,
+        section: 'budget',
+      });
+      return;
+    }
+    if (action.type === 'jump_to_month') {
+      navigateToMensualFromAskNido({ monthKey: action.monthKey });
+      return;
+    }
+    if (action.type === 'filter_category') {
+      navigateToMensualFromAskNido({
+        monthKey: action.monthKey,
+        categoryId: action.categoryId,
+        section: 'transactions',
+      });
+      return;
+    }
+    if (action.type === 'filter_transactions') {
+      navigateToMensualFromAskNido({
+        monthKey: action.monthKey,
+        categoryId: action.categoryId,
+        payerId: action.payerId,
+        section: 'transactions',
+      });
+    }
+  };
+
+  const askNidoModal = (
+    <AskNidoModal
+      open={askNidoOpen}
+      onClose={() => setAskNidoOpen(false)}
+      householdId={householdId}
+      viewerUid={currentUserProfile?.uid ?? null}
+      repo={repo}
+      uiMode={uiMode}
+      origin="inicio"
+      defaultMonthKey={currentMonthKey}
+      todayISO={todayISO}
+      viewerIsMemberA={viewerIsMemberA}
+      memberAUid={memberA?.uid || ''}
+      memberBUid={memberB?.uid || ''}
+      shortNameA={shortNameA}
+      shortNameB={shortNameB}
+      hasPartner={Boolean(memberB)}
+      effectiveSplitPctA={effectiveSplitPctA}
+      monthTransactions={currentMonthTx}
+      recentTransactions={recentTransactions}
+      cachedSharedTransactions={null}
+      closedMonthKeys={closedMonthKeys}
+      recurring={recurring}
+      defaultMonthBudget={
+        currentMonthBudget && currentMonthBudget.monthKey === currentMonthKey
+          ? currentMonthBudget
+          : null
+      }
+      plannedCommonCategoryIds={household?.commonAccountPlannedCategories ?? []}
+      manualBalance={household?.commonAccountManualBalance ?? null}
+      categoryRegistry={categoryRegistry}
+      expenseSplitRules={household?.expenseSplitRules ?? null}
+      settings={household?.settings ?? null}
+      incomeConfig={household?.incomeConfig ?? null}
+      habitualSavingsPlan={household?.habitualSavingsPlan ?? null}
+      initialGoals={goals}
+      initialGoalMovements={goalMovements}
+      onAction={handleAskNidoAction}
+    />
+  );
 
   const incomeModal = incomeModalOpen && (
     <div
@@ -744,6 +1031,18 @@ export const InicioView: React.FC = () => {
           </button>
         </section>
 
+        {/* Bloque integrado: Mis aportaciones del mes + Registrar aportación (Sencillo) */}
+        <MyMonthlyContributionsBlock
+          summary={myMonthlyContributions}
+          loadingSavingsPlan={loadingCurrentSavingsPlan}
+          savingsPlanLoadError={savingsPlanLoadError}
+          primaryButtonTestId="inicio-sencillo-record-contribution-btn"
+          onOpenContribution={handleOpenMyContribution}
+        />
+
+        {/* Acceso visible en Inicio (Modo Sencillo) a Pregúntale a Nido sin scroll en 390x844 */}
+        <AskNidoEntryCard origin="inicio" compact onOpen={() => setAskNidoOpen(true)} />
+
         {/* Hero 1: Natural-language monthly spend & planning summary */}
         <section
           aria-label="Gasto del mes"
@@ -795,15 +1094,32 @@ export const InicioView: React.FC = () => {
               </div>
             </div>
           )}
-          {commonAccountSummary.totalMonthlyNeed > 0 && (
+          {(commonAccountSummary.totalMonthlyNeed > 0 || commonAccountBalance.isConfigured) && (
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 tabular-nums">
-                Para la Cuenta común habéis previsto{' '}
-                <strong className="text-[#0E5A64] dark:text-[#5EEAD4]">
-                  {formatEUR(commonAccountSummary.totalMonthlyNeed)}
-                </strong>{' '}
-                este mes.
-              </p>
+              <div className="space-y-0.5">
+                {commonAccountBalance.isConfigured &&
+                  commonAccountBalance.registeredBalance !== null && (
+                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 tabular-nums">
+                      Saldo registrado en Cuenta común:{' '}
+                      <strong className="text-[#0E5A64] dark:text-[#5EEAD4]">
+                        {formatEUR(commonAccountBalance.registeredBalance)}
+                      </strong>
+                    </p>
+                  )}
+                {commonAccountSummary.totalMonthlyNeed > 0 && (
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 tabular-nums">
+                    Para la Cuenta común habéis previsto{' '}
+                    <strong className="text-[#0E5A64] dark:text-[#5EEAD4]">
+                      {formatEUR(commonAccountSummary.totalMonthlyNeed)}
+                    </strong>{' '}
+                    este mes
+                    {commonAccountBalance.monthlyContributedTotal > 0
+                      ? ` · Aportado: ${formatEUR(commonAccountBalance.monthlyContributedTotal)}`
+                      : ''}
+                    .
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => {
@@ -862,7 +1178,9 @@ export const InicioView: React.FC = () => {
           <div className="flex items-center justify-between gap-3">
             <div className="space-y-0.5">
               <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-                Vuestro ahorro total
+                {savingsAccountState.isConfigured
+                  ? 'Cuenta de ahorro (saldo registrado)'
+                  : 'Vuestro ahorro total'}
               </p>
               <p className="font-display text-2xl sm:text-3xl font-bold tabular-nums text-[#15803D] dark:text-[#4ADE80]">
                 {formatEUR(totalSavings)}
@@ -1049,6 +1367,7 @@ export const InicioView: React.FC = () => {
         )}
 
         {incomeModal}
+        {askNidoModal}
         <OnboardingWalkthrough
           open={walkthroughOpen}
           onClose={() => setWalkthroughOpen(false)}
@@ -1079,6 +1398,18 @@ export const InicioView: React.FC = () => {
       {shoppingCleanupBanner}
       {previousMonthCloseBanner}
 
+      {/* Bloque integrado: Mis aportaciones del mes + Registrar aportación (Avanzado) */}
+      <MyMonthlyContributionsBlock
+        summary={myMonthlyContributions}
+        loadingSavingsPlan={loadingCurrentSavingsPlan}
+        savingsPlanLoadError={savingsPlanLoadError}
+        primaryButtonTestId="inicio-avanzado-record-contribution-btn"
+        onOpenContribution={handleOpenMyContribution}
+      />
+
+      {/* Acceso visible en Inicio (Modo Avanzado) a Pregúntale a Nido sin scroll en 390x844 */}
+      <AskNidoEntryCard origin="inicio" compact onOpen={() => setAskNidoOpen(true)} />
+
       {/* 3 Big KPI Cards */}
       <section aria-label="Cifras principales" className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <button
@@ -1106,10 +1437,20 @@ export const InicioView: React.FC = () => {
             </span>
             <ArrowRight className="w-3.5 h-3.5 shrink-0" />
           </p>
-          {commonAccountSummary.totalMonthlyNeed > 0 && (
+          {commonAccountBalance.isConfigured &&
+          commonAccountBalance.registeredBalance !== null ? (
             <p className="text-[11px] text-[#0E5A64] dark:text-[#5EEAD4] font-semibold tabular-nums">
-              Cuenta común prevista: {formatEUR(commonAccountSummary.totalMonthlyNeed)}
+              Saldo Cuenta común: {formatEUR(commonAccountBalance.registeredBalance)}
+              {commonAccountSummary.totalMonthlyNeed > 0
+                ? ` · Previsto: ${formatEUR(commonAccountSummary.totalMonthlyNeed)}`
+                : ''}
             </p>
+          ) : (
+            commonAccountSummary.totalMonthlyNeed > 0 && (
+              <p className="text-[11px] text-[#0E5A64] dark:text-[#5EEAD4] font-semibold tabular-nums">
+                Cuenta común prevista: {formatEUR(commonAccountSummary.totalMonthlyNeed)}
+              </p>
+            )
           )}
         </button>
 
@@ -1152,14 +1493,20 @@ export const InicioView: React.FC = () => {
           className="text-left rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-3 hover:border-[#0E5A64]/40 transition-colors"
         >
           <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
-            <span className="text-sm font-medium">Ahorro total</span>
+            <span className="text-sm font-medium">
+              {savingsAccountState.isConfigured ? 'Cuenta de ahorro' : 'Ahorro total'}
+            </span>
             <PiggyBank className="w-5 h-5 text-[#15803D] dark:text-[#4ADE80]" />
           </div>
           <p className="font-display text-3xl font-bold tabular-nums text-[#0F1F24] dark:text-[#F0F5F6]">
             {formatEUR(totalSavings)}
           </p>
           <p className="text-xs text-slate-600 dark:text-slate-400 flex items-center gap-1">
-            <span>{activeGoals.length} metas activas</span>
+            <span>
+              {savingsAccountState.isConfigured
+                ? `Saldo registrado · ${activeGoals.length} metas`
+                : `${activeGoals.length} metas activas`}
+            </span>
             <ArrowRight className="w-3.5 h-3.5" />
           </p>
         </button>
@@ -1458,6 +1805,7 @@ export const InicioView: React.FC = () => {
       </div>
 
       {incomeModal}
+      {askNidoModal}
       <OnboardingWalkthrough
         open={walkthroughOpen}
         onClose={() => setWalkthroughOpen(false)}

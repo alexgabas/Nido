@@ -178,3 +178,90 @@ export function buildSafeFirestoreErrorInfo(
     emailVerified: Boolean(authState.emailVerified),
   };
 }
+
+export type CheckoutErrorCategory = 'offline' | 'rejected' | 'uncertain';
+
+export interface CheckoutErrorClassification {
+  category: CheckoutErrorCategory;
+  code: string;
+  safePath: string | null;
+  userMessage: string;
+}
+
+/**
+ * Clasifica errores de cierre de compra distinguiendo red/offline, rechazo por
+ * permisos o validación y confirmación incierta, sin exponer datos personales,
+ * importes ni payloads.
+ */
+export function classifyCheckoutFirestoreError(
+  error: unknown,
+  phase: 'phase1' | 'cleanup',
+  rawPath: string | null,
+  isNavigatorOnline?: boolean
+): CheckoutErrorClassification {
+  const code = extractFirestoreErrorCode(error);
+  const safePath = sanitizeFirestorePath(rawPath);
+  const rawMsg = (error instanceof Error ? error.message : String(error ?? '')).toLowerCase();
+  const phaseLabel = phase === 'phase1' ? 'cierre' : 'limpieza';
+  const diagParts = [`código: ${code}`, `fase: ${phaseLabel}`];
+  if (safePath) diagParts.push(`ruta: ${safePath}`);
+  const diag = `(${diagParts.join(' · ')})`;
+
+  const isOffline =
+    isNavigatorOnline === false ||
+    code === 'unavailable' ||
+    rawMsg.includes('client is offline') ||
+    rawMsg.includes('network') ||
+    rawMsg.includes('failed to fetch');
+
+  if (isOffline) {
+    return {
+      category: 'offline',
+      code,
+      safePath,
+      userMessage:
+        phase === 'phase1'
+          ? `Sin conexión con el servidor. No se ha confirmado la compra y tus productos siguen marcados. Recupera la conexión y reintenta sin duplicar el gasto. ${diag}`
+          : `Sin conexión con el servidor. El gasto ya está confirmado, pero quedó pendiente retirar el resto de productos. Reintenta cuando vuelva la red. ${diag}`,
+    };
+  }
+
+  if (code === 'unauthenticated') {
+    return {
+      category: 'rejected',
+      code,
+      safePath,
+      userMessage:
+        phase === 'phase1'
+          ? `Tu sesión ha caducado y el servidor no autorizó guardar la compra. No se han retirado productos; vuelve a iniciar sesión e inténtalo de nuevo. ${diag}`
+          : `Tu sesión ha caducado durante la limpieza. El gasto ya está guardado; inicia sesión de nuevo para retirar los productos pendientes. ${diag}`,
+    };
+  }
+
+  if (
+    code === 'permission-denied' ||
+    code === 'invalid-argument' ||
+    code === 'failed-precondition'
+  ) {
+    return {
+      category: 'rejected',
+      code,
+      safePath,
+      userMessage:
+        phase === 'phase1'
+          ? `El servidor rechazó guardar la compra por permisos o validación de datos. No se ha creado el gasto ni se han retirado productos. ${diag}`
+          : `El gasto ya está confirmado, pero el servidor rechazó la retirada de este lote por permisos o validación de datos. ${diag}`,
+    };
+  }
+
+  return {
+    category: 'uncertain',
+    code,
+    safePath,
+    userMessage:
+      phase === 'phase1'
+        ? `Confirmación incierta: no se pudo verificar si la compra terminó de guardarse en el servidor. Tus datos y productos se conservan; al reintentar comprobaremos primero si el gasto ya existe para no duplicarlo. ${diag}`
+        : `El gasto ya está confirmado, pero no se pudo confirmar este lote de limpieza. Al reintentar continuaremos solo con los productos pendientes. ${diag}`,
+  };
+}
+

@@ -1,0 +1,73 @@
+Tipo,Producto,Fecha de inicio,Fecha de finalizaciÃ³n,DescripciÃ³n,Importe,ComisiÃ³n,Divisa,State,Saldo
+Recargas,Actual,2026-11-01 6:35:59,2026-11-01 6:36:00,Pago de ALEX GABAS MUNOZ,100,0,EUR,COMPLETADO,100
+Recargas,Actual,2026-11-01 17:26:30,2026-11-01 17:27:55,Recarga de *5918,100,0,EUR,COMPLETADO,200
+Transferir,Actual,2026-11-01 17:28:29,2026-11-01 17:28:30,A la Cuenta Remunerada,-200,0,EUR,COMPLETADO,0
+Transferir,Actual,2026-11-18 17:51:43,2026-11-18 17:51:43,Desde la Cuenta Remunerada,785,0,EUR,COMPLETADO,785
+Transferir,Actual,2026-11-18 17:55:08,2026-11-18 17:55:09,To MarÃ­a Teresa Casas Cabello,-785,0,EUR,COMPLETADO,0
+Transferir,Actual,2026-11-18 22:35:09,2026-11-18 22:35:09,Transferencia de IRIA ALBORCH SCHEROFF,236,0,EUR,COMPLETADO,236
+Recargas,Actual,2026-11-18 22:35:34,2026-11-18 22:35:36,Una recarga de Google Pay con *0170,550,0,EUR,COMPLETADO,786
+Transferir,Actual,2026-11-18 22:35:52,2026-11-18 22:35:52,A la Cuenta Remunerada,-786,0,EUR,COMPLETADO,0
+Transferir,Actual,2026-11-18 22:42:49,2026-11-18 22:42:49,Desde la Cuenta Remunerada,802,0,EUR,COMPLETADO,802
+Transferir,Actual,2026-11-19 19:42:55,2026-11-19 19:42:57,To MarÃ­a Teresa Casas Cabello,-785,0,EUR,COMPLETADO,17
+Transferir,Actual,2026-11-22 0:29:40,2026-11-22 0:29:41,Transferencia de IRIA ALBORCH SCHEROFF,1000,0,EUR,COMPLETADO,1017
+Recargas,Actual,2026-11-23 3:08:05,2026-11-23 3:08:06,Pago de ANA VALERA ALARCON,2000,0,EUR,COMPLETADO,3017
+Pago con tarjeta,Actual,2026-11-23 0:15:15,2026-11-23 11:52:30,Leroy Merlin,-537.12,0,EUR,COMPLETADO,2479.88
+Pago con tarjeta,Actual,2026-11-23 11:00:11,2026-11-24 2:56:38,Casa Pairal,-70.03,0,EUR,COMPLETADO,2409.85
+Pago con tarjeta,Actual,2026-11-23 11:10:11,2026-11-24 2:58:08,Hiper Roda,-18.05,0,EUR,COMPLETADO,2391.8
+Pago con tarjeta,Actual,2026-11-23 14:35:19,2026-11-24 2:58:08,Mi Bazar,-101.65,0,EUR,COMPLETADO,2290.15
+Pago con tarjeta,Actual,2026-11-23 13:34:25,2026-11-24 3:00:31,Tedi,-78.65,0,EUR,COMPLETADO,2211.5
+Pago con tarjeta,Actual,2026-11-23 15:54:31,2026-11-24 3:05:35,Action,-23.88,0,EUR,COMPLETADO,2187.62
+Pago con tarjeta,Actual,2026-11-23 0:08:34,2026-11-24 3:08:58,Amazon,-40.71,0,EUR,COMPLETADO,2146.91
+Pago con tarjeta,Actual,2026-11-23 12:22:06,2026-11-24 3:11:36,El Corte InglÃ©s,-190.45,0,EUR,COMPLETADO,1956.46
+Pago con tarjeta,Actual,2026-11-23 12:14:52,2026-11-24 3:11:36,El Corte InglÃ©s,-139.25,0,EUR,COMPLETADO,1817.21
+Pago con tarjeta,Actual,2026-11-23 15:11:54,2026-11-24 8:41:30,Ferreteria Jaume Opti,-61.21,0,EUR,COMPLETADO,1756
+Pago con tarjeta,Actual,2026-11-23 15:33:40,2026-11-24 8:43:35,Mercachina Ji,-19.15,0,EUR,COMPLETADO,1736.85
+Pago con tarjeta,Actual,2026-11-24 12:11:13,2026-11-25 11:41:36,Leroy Merlin,-369.9,0,EUR,COMPLETADO,1366.95
+Reembolso de tarjeta,Actual,2026-11-24 1:00:00,2026-11-25 11:47:24,Leroy Merlin,537.12,0,EUR,COMPLETADO,1904.07
+Pago con tarjeta,Actual,2026-11-25 14:36:45,2026-11-26 3:12:34,Mercadona,-14,0,EUR,COMPLETADO,1890.07
+Pago con tarjeta,Actual,2026-11-22 23:59:56,2026-11-26 6:03:03,Amazon,-393.69,0,EUR,COMPLETADO,1496.38
+Pago con tarjeta,Actual,2026-11-25 17:14:48,2026-11-26 9:02:57,Hiper Xina Masquefa,-7.85,0,EUR,COMPLETADO,1488.53
+Pago con tarjeta,Actual,2026-11-26 14:05:25,2026-11-27 3:17:48,Mercadona,-143.27,0,EUR,COMPLETADO,1345.26
+Pago con tarjeta,Actual,2026-11-26 12:24:09,2026-11-27 3:20:23,Es4285 Les Roquetes,-549.5,0,EUR,COMPLETADO,795.76
+Pago con tarjeta,Actual,2026-11-26 13:00:22,2026-11-27 3:20:24,Jysk,-775,0,EUR,COMPLETADO,20.76
+Recargas,Actual,2026-11-27 10:30:37,2026-11-27 10:30:38,Pago de ALEX GABÃS MUÃOZ,800,0,EUR,COMPLETADO,820.76
+Transferir,Actual,2026-11-27 14:01:22,2026-11-27 14:01:23,Transferencia de IRIA ALBORCH SCHEROFF,400,0,EUR,COMPLETADO,1220.76
+Pago con tarjeta,Actual,2026-11-28 0:26:09,2026-11-29 3:19:52,El Refugi,-45.2,0,EUR,COMPLETADO,1175.56
+Pago con tarjeta,Actual,2026-11-28 22:58:54,2026-11-29 6:08:00,Anra Supermercat,-5.49,0,EUR,COMPLETADO,1170.07
+Transferir,Actual,2026-11-29 16:59:34,2026-11-29 16:59:34,Transferencia de IRIA ALBORCH SCHEROFF,100,0,EUR,COMPLETADO,1270.07
+Pago con tarjeta,Actual,2026-11-29 12:33:07,2026-11-30 3:14:21,Zabon,-16.98,0,EUR,COMPLETADO,1253.09
+Pago con tarjeta,Actual,2026-11-29 16:08:52,2026-11-30 9:04:15,Wonderful Cooking,-123.9,0,EUR,COMPLETADO,1129.19
+Transferir,Actual,2026-11-30 19:28:41,2026-11-30 19:28:42,To Alex GabÃ¡s MuÃ±oz,-73,0,EUR,COMPLETADO,1056.19
+Recargas,Actual,2026-12-01 7:11:24,2026-12-01 7:11:24,Pago de ALEX GABAS MUNOZ,100,0,EUR,COMPLETADO,1156.19
+Pago con tarjeta,Actual,2026-11-30 16:26:41,2026-12-01 9:13:38,E.s. Danoia,-68.17,0,EUR,COMPLETADO,1088.02
+Pago con tarjeta,Actual,2026-11-30 20:01:50,2026-12-01 9:17:48,Mercadona,-104.78,0,EUR,COMPLETADO,983.24
+Transferir,Actual,2026-12-03 8:52:42,2026-12-03 8:55:58,To MarÃ­a Teresa Casas Cabello,-785,0,EUR,COMPLETADO,198.24
+Pago con tarjeta,Actual,2026-12-02 23:19:11,2026-12-03 9:10:17,Bon Sabor Doner Kebab,-16.8,0,EUR,COMPLETADO,181.44
+Pago con tarjeta,Actual,2026-12-03 19:23:55,2026-12-04 6:26:34,E.Leclerc,-30.09,0,EUR,COMPLETADO,151.35
+Pago con tarjeta,Actual,2026-12-04 16:54:34,,Le Regent,-11.8,0,EUR,PENDIENTE,
+Transferir,Actual,2026-12-04 17:22:28,2026-12-04 17:22:29,Transferencia de IRIA ALBORCH SCHEROFF,300,0,EUR,COMPLETADO,451.35
+Recargas,Actual,2026-12-04 17:30:53,2026-12-04 17:30:54,Pago de ALEX GABÃS MUÃOZ,300,0,EUR,COMPLETADO,751.35
+Pago con tarjeta,Actual,2026-12-04 18:02:04,,Snack Merci,-7,0,EUR,PENDIENTE,
+Pago con tarjeta,Actual,2026-12-04 20:10:47,,BP 3000 Parc Tourny,-12.5,0,EUR,PENDIENTE,
+Intereses,DepÃ³sito,2026-11-01 2:24:58,2026-11-01 2:24:58,"InterÃ©s neto pagado a Instant Access Savings del Nov 1, 2026",0.02,0.01,EUR,COMPLETADO,600.9
+Transferir,DepÃ³sito,2026-11-01 17:28:29,2026-11-01 17:28:30,A la Cuenta Remunerada,200,0,EUR,COMPLETADO,800.9
+Intereses,DepÃ³sito,2026-11-02 2:25:22,2026-11-02 2:25:22,"InterÃ©s neto pagado a Instant Access Savings del Nov 2, 2026",0.02,0,EUR,COMPLETADO,800.92
+Intereses,DepÃ³sito,2026-11-03 2:42:55,2026-11-03 2:42:55,"InterÃ©s neto pagado a Instant Access Savings del Nov 3, 2026",0.03,0.01,EUR,COMPLETADO,800.94
+Intereses,DepÃ³sito,2026-11-04 3:14:33,2026-11-04 3:14:33,"InterÃ©s neto pagado a Instant Access Savings del Nov 4, 2026",0.02,0,EUR,COMPLETADO,800.96
+Intereses,DepÃ³sito,2026-11-05 2:55:24,2026-11-05 2:55:24,"InterÃ©s neto pagado a Instant Access Savings del Nov 5, 2026",0.03,0,EUR,COMPLETADO,800.99
+Intereses,DepÃ³sito,2026-11-06 2:48:41,2026-11-06 2:48:41,"InterÃ©s neto pagado a Instant Access Savings del Nov 6, 2026",0.02,0.01,EUR,COMPLETADO,801
+Intereses,DepÃ³sito,2026-11-07 2:42:51,2026-11-07 2:42:51,"InterÃ©s neto pagado a Instant Access Savings del Nov 7, 2026",0.03,0,EUR,COMPLETADO,801.03
+Intereses,DepÃ³sito,2026-11-08 2:26:32,2026-11-08 2:26:32,"InterÃ©s neto pagado a Instant Access Savings del Nov 8, 2026",0.02,0.01,EUR,COMPLETADO,801.04
+Intereses,DepÃ³sito,2026-11-09 2:24:34,2026-11-09 2:24:34,"InterÃ©s neto pagado a Instant Access Savings del Nov 9, 2026",0.03,0,EUR,COMPLETADO,801.07
+Intereses,DepÃ³sito,2026-11-10 2:33:22,2026-11-10 2:33:22,"InterÃ©s neto pagado a Instant Access Savings del Nov 10, 2026",0.02,0.01,EUR,COMPLETADO,801.08
+Intereses,DepÃ³sito,2026-11-11 2:42:53,2026-11-11 2:42:53,"InterÃ©s neto pagado a Instant Access Savings del Nov 11, 2026",0.03,0,EUR,COMPLETADO,801.11
+Intereses,DepÃ³sito,2026-11-12 2:27:35,2026-11-12 2:27:35,"InterÃ©s neto pagado a Instant Access Savings del Nov 12, 2026",0.02,0.01,EUR,COMPLETADO,801.12
+Intereses,DepÃ³sito,2026-11-13 2:48:07,2026-11-13 2:48:07,"InterÃ©s neto pagado a Instant Access Savings del Nov 13, 2026",0.03,0,EUR,COMPLETADO,801.15
+Intereses,DepÃ³sito,2026-11-14 2:27:02,2026-11-14 2:27:02,"InterÃ©s neto pagado a Instant Access Savings del Nov 14, 2026",0.02,0.01,EUR,COMPLETADO,801.16
+Intereses,DepÃ³sito,2026-11-15 2:25:46,2026-11-15 2:25:46,"InterÃ©s neto pagado a Instant Access Savings del Nov 15, 2026",0.03,0,EUR,COMPLETADO,801.19
+Intereses,DepÃ³sito,2026-11-16 3:00:49,2026-11-16 3:00:49,"InterÃ©s neto pagado a Instant Access Savings del Nov 16, 2026",0.02,0.01,EUR,COMPLETADO,801.2
+Intereses,DepÃ³sito,2026-11-17 2:27:44,2026-11-17 2:27:44,"InterÃ©s neto pagado a Instant Access Savings del Nov 17, 2026",0.03,0,EUR,COMPLETADO,801.23
+Intereses,DepÃ³sito,2026-11-18 2:27:09,2026-11-18 2:27:09,"InterÃ©s neto pagado a Instant Access Savings del Nov 18, 2026",0.02,0.01,EUR,COMPLETADO,801.24
+Transferir,DepÃ³sito,2026-11-18 17:51:43,2026-11-18 17:51:43,Desde la Cuenta Remunerada,-785,0,EUR,COMPLETADO,16.24
+Transferir,DepÃ³sito,2026-11-18 22:35:52,2026-11-18 22:35:52,A la Cuenta Remunerada,786,0,EUR,COMPLETADO,802.24
+Transferir,DepÃ³sito,2026-11-18 22:42:49,2026-11-18 22:42:49,Desde la Cuenta Remunerada,-802,0,EUR,COMPLETADO,0.24

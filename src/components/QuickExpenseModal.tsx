@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   Check,
   ChevronDown,
@@ -12,6 +13,12 @@ import {
 } from 'lucide-react';
 import { useNido } from '../context/NidoContext';
 import { resolveSelectorCategories } from '../domain/categories';
+import {
+  computeSalarySplitInfo,
+  formatSplitPair,
+  resolveExpenseSplit,
+  resolveSimpleSharedSplitPresentation,
+} from '../domain/expenseSplitRules';
 import {
   clampSplitPct,
   computeRecurringHistoricalAverage,
@@ -80,6 +87,7 @@ export const QuickExpenseModal: React.FC<QuickExpenseModalProps> = ({
   onSaved = null,
 }) => {
   const {
+    household,
     householdId,
     currentUserProfile,
     currentMember,
@@ -105,6 +113,11 @@ export const QuickExpenseModal: React.FC<QuickExpenseModalProps> = ({
   const [showAllSimpleCats, setShowAllSimpleCats] = useState(false);
   const [showMoreAdvancedCats, setShowMoreAdvancedCats] = useState(false);
   const [showCustomizeCategories, setShowCustomizeCategories] = useState(false);
+  const [showSimpleSplitOptions, setShowSimpleSplitOptions] = useState(false);
+  const [simpleOverrideRule, setSimpleOverrideRule] = useState<'category' | 'equal' | 'income'>(
+    'category'
+  );
+  const [splitTouched, setSplitTouched] = useState(false);
   const [amount, setAmount] = useState('');
   const [concept, setConcept] = useState('');
   const [conceptTouched, setConceptTouched] = useState(false);
@@ -147,16 +160,27 @@ export const QuickExpenseModal: React.FC<QuickExpenseModalProps> = ({
     setShowAllSimpleCats(false);
     setShowMoreAdvancedCats(false);
     setShowCustomizeCategories(false);
+    setShowSimpleSplitOptions(false);
+    setSimpleOverrideRule('category');
     if (editingTx) {
       setConceptTouched(false);
+      setSplitTouched(true);
+      const editCategory = editingTx.category === 'liquidacion' ? 'otros' : editingTx.category;
+      const editCatSplit = resolveExpenseSplit({
+        categoryId: editCategory,
+        expenseSplitRules: household?.expenseSplitRules,
+        settings: household?.settings,
+        incomeConfig: household?.incomeConfig,
+        fallbackHouseholdSplitPctA: effectiveSplitPctA,
+      });
       const clampedSplit = clampSplitPct(editingTx.splitPctA, effectiveSplitPctA);
       setAmount(String(editingTx.amount));
       setConcept(editingTx.concept);
-      setCategory(editingTx.category === 'liquidacion' ? 'otros' : editingTx.category);
+      setCategory(editCategory);
       setPaidBy(editingTx.paidBy === 'comun' ? COMMON_ACCOUNT_ID : editingTx.paidBy);
       setDate(editingTx.date);
       setSplitPctInput(String(clampedSplit));
-      setSplitChoice(inferSplitChoice(clampedSplit, viewerIsMemberA, effectiveSplitPctA));
+      setSplitChoice(inferSplitChoice(clampedSplit, viewerIsMemberA, editCatSplit.splitPctA));
       setIsPrivate(Boolean(editingTx.isPrivate));
       setNotes(editingTx.notes);
     } else {
@@ -170,15 +194,23 @@ export const QuickExpenseModal: React.FC<QuickExpenseModalProps> = ({
           : today.startsWith(selectedMonthKey)
             ? today
             : `${selectedMonthKey}-01`);
-      const defaultSplit =
-        prefill?.splitPctA !== undefined
-          ? clampSplitPct(prefill.splitPctA, effectiveSplitPctA)
-          : clampSplitPct(effectiveSplitPctA, 50);
       const initialCategory = prefill?.category ?? 'supermercado';
+      const initialCatSplit = resolveExpenseSplit({
+        categoryId: initialCategory,
+        expenseSplitRules: household?.expenseSplitRules,
+        settings: household?.settings,
+        incomeConfig: household?.incomeConfig,
+        fallbackHouseholdSplitPctA: effectiveSplitPctA,
+      });
+      const hasExplicitPrefillSplit = prefill?.splitPctA !== undefined;
+      const defaultSplit = hasExplicitPrefillSplit
+        ? clampSplitPct(prefill.splitPctA, initialCatSplit.splitPctA)
+        : initialCatSplit.splitPctA;
       const initialConcept =
         prefill?.concept ??
         (uiMode === 'sencillo' ? categoryRegistry.getLabel(initialCategory) : '');
       setConceptTouched(Boolean(prefill?.concept));
+      setSplitTouched(hasExplicitPrefillSplit);
       setAmount(prefill?.amount ? prefill.amount.trim().replace('.', ',') : '');
       setConcept(initialConcept);
       setCategory(initialCategory);
@@ -190,7 +222,11 @@ export const QuickExpenseModal: React.FC<QuickExpenseModalProps> = ({
           : COMMON_ACCOUNT_ID
       );
       setDate(defaultDate);
-      setSplitChoice(inferSplitChoice(defaultSplit, viewerIsMemberA, effectiveSplitPctA));
+      setSplitChoice(
+        hasExplicitPrefillSplit
+          ? inferSplitChoice(defaultSplit, viewerIsMemberA, initialCatSplit.splitPctA)
+          : 'segun_reparto'
+      );
       setSplitPctInput(String(defaultSplit));
       setIsPrivate(false);
       setNotes(prefill?.notes ?? '');
@@ -203,6 +239,9 @@ export const QuickExpenseModal: React.FC<QuickExpenseModalProps> = ({
     currentUserProfile,
     memberA,
     effectiveSplitPctA,
+    household?.expenseSplitRules,
+    household?.settings,
+    household?.incomeConfig,
     uiMode,
     viewerIsMemberA,
     categoryRegistry,
@@ -277,6 +316,30 @@ export const QuickExpenseModal: React.FC<QuickExpenseModalProps> = ({
       )
     : null;
 
+  const salaryInfo = computeSalarySplitInfo(household?.settings, household?.incomeConfig);
+  const categoryDefaultSplit = resolveExpenseSplit({
+    categoryId: category,
+    expenseSplitRules: household?.expenseSplitRules,
+    settings: household?.settings,
+    incomeConfig: household?.incomeConfig,
+    fallbackHouseholdSplitPctA: effectiveSplitPctA,
+  });
+
+  const handleAdvancedCategoryChange = (nextCat: ExpenseCategory) => {
+    setCategory(nextCat);
+    if (!editingTx && !splitTouched && prefill?.splitPctA === undefined) {
+      const nextResolved = resolveExpenseSplit({
+        categoryId: nextCat,
+        expenseSplitRules: household?.expenseSplitRules,
+        settings: household?.settings,
+        incomeConfig: household?.incomeConfig,
+        fallbackHouseholdSplitPctA: effectiveSplitPctA,
+      });
+      setSplitChoice('segun_reparto');
+      setSplitPctInput(String(nextResolved.splitPctA));
+    }
+  };
+
   const handleSelectSimpleCategory = (cat: ExpenseCategory) => {
     setCategory(cat);
     if (!conceptTouched || !concept.trim()) {
@@ -287,9 +350,14 @@ export const QuickExpenseModal: React.FC<QuickExpenseModalProps> = ({
   };
 
   const handleSelectSplitChoice = (choice: SplitPresetChoice) => {
+    setSplitTouched(true);
     setSplitChoice(choice);
     if (choice !== 'personalizado') {
-      const resolved = resolveSplitPctForChoice(choice, viewerIsMemberA, effectiveSplitPctA);
+      const resolved = resolveSplitPctForChoice(
+        choice,
+        viewerIsMemberA,
+        categoryDefaultSplit.splitPctA
+      );
       setSplitPctInput(String(resolved));
     }
   };
@@ -301,6 +369,43 @@ export const QuickExpenseModal: React.FC<QuickExpenseModalProps> = ({
       setPaidBy(currentUserProfile.uid);
     }
   };
+
+  const simpleEffectiveSplit = (() => {
+    if (simpleOverrideRule === 'equal') {
+      return {
+        splitPctA: 50,
+        label: 'A medias (50/50)',
+        missingSalaryData: false,
+      };
+    }
+    if (simpleOverrideRule === 'income') {
+      if (salaryInfo.hasValidSalaries && salaryInfo.pctA !== null) {
+        return {
+          splitPctA: salaryInfo.pctA,
+          label: `Según salarios (${formatSplitPair(salaryInfo.pctA)})`,
+          missingSalaryData: false,
+        };
+      }
+      return {
+        splitPctA: 50,
+        label: 'Según salarios (sin ingresos)',
+        missingSalaryData: true,
+      };
+    }
+    if (prefill?.splitPctA !== undefined && !splitTouched) {
+      const pct = clampSplitPct(prefill.splitPctA, categoryDefaultSplit.splitPctA);
+      return {
+        splitPctA: pct,
+        label: `Previsto (${formatSplitPair(pct)})`,
+        missingSalaryData: false,
+      };
+    }
+    return {
+      splitPctA: categoryDefaultSplit.splitPctA,
+      label: categoryDefaultSplit.shortLabel,
+      missingSalaryData: categoryDefaultSplit.missingSalaryData,
+    };
+  })();
 
   const saveTransaction = async () => {
     if (!householdId || !currentUserProfile || savingRef.current) return;
@@ -322,7 +427,7 @@ export const QuickExpenseModal: React.FC<QuickExpenseModalProps> = ({
       return;
     }
 
-    let safeSplitPctA = clampSplitPct(effectiveSplitPctA, 50);
+    let safeSplitPctA = clampSplitPct(categoryDefaultSplit.splitPctA, 50);
     if (isPrivate) {
       safeSplitPctA = viewerIsMemberA ? 100 : 0;
     } else if (splitChoice === 'personalizado' && !isSimpleWizard && !isSimpleEdit) {
@@ -336,19 +441,16 @@ export const QuickExpenseModal: React.FC<QuickExpenseModalProps> = ({
         setError('El reparto debe estar entre 0 % y 100 %.');
         return;
       }
-      safeSplitPctA = clampSplitPct(numSplit, effectiveSplitPctA);
+      safeSplitPctA = clampSplitPct(numSplit, categoryDefaultSplit.splitPctA);
     } else if (isSimpleWizard) {
-      safeSplitPctA =
-        prefill?.splitPctA !== undefined
-          ? clampSplitPct(prefill.splitPctA, effectiveSplitPctA)
-          : clampSplitPct(effectiveSplitPctA, 50);
+      safeSplitPctA = clampSplitPct(simpleEffectiveSplit.splitPctA, 50);
     } else if (isSimpleEdit && editingTx) {
       safeSplitPctA = clampSplitPct(editingTx.splitPctA, effectiveSplitPctA);
     } else {
       safeSplitPctA = resolveSplitPctForChoice(
         splitChoice,
         viewerIsMemberA,
-        effectiveSplitPctA,
+        categoryDefaultSplit.splitPctA,
         splitPctInput
       );
     }
@@ -410,10 +512,18 @@ export const QuickExpenseModal: React.FC<QuickExpenseModalProps> = ({
   const shortNameA = fullNameA.split(' ')[0];
   const shortNameB = fullNameB.split(' ')[0];
 
+  const simpleSharedPresentation = resolveSimpleSharedSplitPresentation({
+    overrideRule: simpleOverrideRule,
+    effectiveSplitPctA: simpleEffectiveSplit.splitPctA,
+    shortNameA,
+    shortNameB,
+    missingSalaryData: simpleEffectiveSplit.missingSalaryData,
+  });
+
   const previewSplitPctA = resolveSplitPctForChoice(
     splitChoice,
     viewerIsMemberA,
-    effectiveSplitPctA,
+    categoryDefaultSplit.splitPctA,
     splitPctInput
   );
   const previewSplitPctB = Math.round((100 - previewSplitPctA) * 10) / 10;
@@ -789,31 +899,120 @@ export const QuickExpenseModal: React.FC<QuickExpenseModalProps> = ({
                   </div>
                 )}
 
-                {/* Modo Sencillo: SOLO "Según reparto" y "Privado (no lo ve mi pareja)" */}
+                {/* Modo Sencillo: Compartido (con regla aplicada y ajuste rápido) vs Privado */}
                 <div className="space-y-2">
                   <span className="block text-xs font-semibold text-slate-500 dark:text-slate-400">
                     Tipo de gasto
                   </span>
                   <div className="grid grid-cols-1 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        handleTogglePrivate(false);
-                        handleSelectSplitChoice('segun_reparto');
-                      }}
-                      className={`min-h-[56px] p-3.5 rounded-2xl border text-left transition-colors ${
+                    <div
+                      className={`rounded-2xl border transition-colors ${
                         !isPrivate
                           ? 'border-[#0E5A64] bg-[#0E5A64]/10 dark:bg-[#0E5A64]/20'
                           : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#132025]'
                       }`}
                     >
-                      <p className="text-sm font-bold text-[#0F1F24] dark:text-[#F0F5F6]">
-                        Según reparto
-                      </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        Se comparte entre los dos según vuestro reparto del hogar.
-                      </p>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleTogglePrivate(false);
+                          handleSelectSplitChoice('segun_reparto');
+                        }}
+                        className="w-full min-h-[56px] p-3.5 text-left"
+                      >
+                        <p className="text-sm font-bold text-[#0F1F24] dark:text-[#F0F5F6]">
+                          {simpleSharedPresentation.heading}
+                        </p>
+                        {simpleSharedPresentation.secondaryText && (
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            {simpleSharedPresentation.secondaryText}
+                          </p>
+                        )}
+                      </button>
+
+                      {!isPrivate && (
+                        <div className="px-3.5 pb-3 space-y-2">
+                          {simpleEffectiveSplit.missingSalaryData && (
+                            <p
+                              role="alert"
+                              className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5"
+                            >
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                              <span>
+                                «Según salarios» necesita ingresos guardados en Ajustes → Ingresos y
+                                reparto.
+                              </span>
+                            </p>
+                          )}
+                          <button
+                            type="button"
+                            aria-expanded={showSimpleSplitOptions}
+                            onClick={() => setShowSimpleSplitOptions((v) => !v)}
+                            className="min-h-[44px] text-xs font-semibold text-[#0E5A64] dark:text-[#5EEAD4] inline-flex items-center gap-1"
+                          >
+                            <span>Cambiar reparto solo en este gasto</span>
+                            {showSimpleSplitOptions ? (
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                          {showSimpleSplitOptions && (
+                            <div
+                              role="group"
+                              aria-label="Opciones de reparto para este gasto"
+                              className="flex flex-wrap gap-1.5"
+                            >
+                              <button
+                                type="button"
+                                aria-pressed={simpleOverrideRule === 'category'}
+                                onClick={() => {
+                                  setSplitTouched(true);
+                                  setSimpleOverrideRule('category');
+                                }}
+                                className={`min-h-[44px] px-3 rounded-xl text-xs font-semibold border transition-colors ${
+                                  simpleOverrideRule === 'category'
+                                    ? 'border-[#0E5A64] bg-[#0E5A64] text-white'
+                                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+                                }`}
+                              >
+                                Regla de categoría
+                              </button>
+                              <button
+                                type="button"
+                                aria-pressed={simpleOverrideRule === 'equal'}
+                                onClick={() => {
+                                  setSplitTouched(true);
+                                  setSimpleOverrideRule('equal');
+                                }}
+                                className={`min-h-[44px] px-3 rounded-xl text-xs font-semibold border transition-colors ${
+                                  simpleOverrideRule === 'equal'
+                                    ? 'border-[#0E5A64] bg-[#0E5A64] text-white'
+                                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+                                }`}
+                              >
+                                A medias
+                              </button>
+                              <button
+                                type="button"
+                                aria-pressed={simpleOverrideRule === 'income'}
+                                onClick={() => {
+                                  setSplitTouched(true);
+                                  setSimpleOverrideRule('income');
+                                }}
+                                className={`min-h-[44px] px-3 rounded-xl text-xs font-semibold border transition-colors ${
+                                  simpleOverrideRule === 'income'
+                                    ? 'border-[#0E5A64] bg-[#0E5A64] text-white'
+                                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+                                }`}
+                              >
+                                Según salarios
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
 
                     <button
                       type="button"
@@ -1234,7 +1433,7 @@ export const QuickExpenseModal: React.FC<QuickExpenseModalProps> = ({
                 <button
                   key={cat.id}
                   type="button"
-                  onClick={() => setCategory(cat.id)}
+                  onClick={() => handleAdvancedCategoryChange(cat.id)}
                   className={`min-h-[44px] px-3 rounded-xl text-xs font-medium transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
                     category === cat.id
                       ? 'bg-[#0E5A64] text-white'
@@ -1277,7 +1476,7 @@ export const QuickExpenseModal: React.FC<QuickExpenseModalProps> = ({
                       <button
                         key={cat.id}
                         type="button"
-                        onClick={() => setCategory(cat.id)}
+                        onClick={() => handleAdvancedCategoryChange(cat.id)}
                         className={`min-h-[40px] px-2.5 rounded-xl text-xs font-medium transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
                           category === cat.id
                             ? 'bg-[#0E5A64] text-white'
@@ -1395,14 +1594,30 @@ export const QuickExpenseModal: React.FC<QuickExpenseModalProps> = ({
                           : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
                       }`}
                     >
-                      {opt.label}
+                      {opt.id === 'segun_reparto'
+                        ? `Según regla (${categoryDefaultSplit.shortLabel})`
+                        : opt.label}
                     </button>
                   ))}
                 </div>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                  {activeSplitOption?.helper ||
-                    'Lo pago y asumo yo (cuenta en el hogar): lo ve tu pareja y suma al hogar, pero el 100 % te corresponde a ti.'}
+                  {splitChoice === 'segun_reparto'
+                    ? `Regla aplicada para ${categoryRegistry.getLabel(category)}: ${categoryDefaultSplit.detailLabel}.`
+                    : activeSplitOption?.helper ||
+                      'Lo pago y asumo yo (cuenta en el hogar): lo ve tu pareja y suma al hogar, pero el 100 % te corresponde a ti.'}
                 </p>
+                {splitChoice === 'segun_reparto' && categoryDefaultSplit.missingSalaryData && (
+                  <p
+                    role="alert"
+                    className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/35 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5"
+                  >
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>
+                      Esta categoría usa «Según salarios», pero aún no hay ingresos guardados en
+                      Ajustes → Ingresos y reparto.
+                    </span>
+                  </p>
+                )}
                 {splitChoice === 'personalizado' && (
                   <div className="pt-1">
                     <label
@@ -1418,7 +1633,10 @@ export const QuickExpenseModal: React.FC<QuickExpenseModalProps> = ({
                       max={100}
                       step={0.5}
                       value={splitPctInput}
-                      onChange={(e) => setSplitPctInput(e.target.value)}
+                      onChange={(e) => {
+                        setSplitTouched(true);
+                        setSplitPctInput(e.target.value);
+                      }}
                       className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm tabular-nums"
                     />
                   </div>

@@ -24,6 +24,7 @@ import type { NavTab } from '../types/nido';
 import { PWAInstallBanner } from './PWAInstallBanner';
 import { PWAUpdateBanner } from './PWAUpdateBanner';
 import { QuickExpenseModal } from './QuickExpenseModal';
+import { RecordContributionModal } from './RecordContributionModal';
 import { ShoppingListSection } from './ShoppingListSection';
 
 const PRIMARY_NAV_ITEMS: Array<{
@@ -63,6 +64,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     quickExpensePrefill,
     quickExpenseOnSaved,
     clearQuickExpensePrefill,
+    contributionModalOpen,
+    contributionModalOptions,
+    closeContributionModal,
     shoppingOpen,
     setShoppingOpen,
     shoppingItems,
@@ -543,6 +547,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         }}
         prefill={quickExpensePrefill}
         onSaved={quickExpenseOnSaved}
+      />
+
+      <RecordContributionModal
+        open={contributionModalOpen}
+        options={contributionModalOptions}
+        onClose={closeContributionModal}
       />
 
       {activeTab !== 'compra' && (

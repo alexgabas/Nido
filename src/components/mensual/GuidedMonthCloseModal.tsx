@@ -17,6 +17,7 @@ import {
 import { CategoryTag } from '../CategoryTag';
 import { useNido } from '../../context/NidoContext';
 import { mergeMonthlyAndCustomBudgetLimits } from '../../domain/categories';
+import { resolveExpenseSplit } from '../../domain/expenseSplitRules';
 import {
   formatDateES,
   formatEUR,
@@ -92,7 +93,7 @@ export const GuidedMonthCloseModal: React.FC<GuidedMonthCloseModalProps> = ({
   onCloseMonth,
   onAfterTransactionCreated,
 }) => {
-  const { householdId, currentUserProfile, repo, showToast } = useNido();
+  const { household, householdId, currentUserProfile, repo, showToast } = useNido();
 
   const steps = useMemo(() => computeGuidedCloseSteps(uiMode), [uiMode]);
   const nextMonthKey = useMemo(() => shiftMonthKey(selectedMonthKey, 1), [selectedMonthKey]);
@@ -298,7 +299,18 @@ export const GuidedMonthCloseModal: React.FC<GuidedMonthCloseModalProps> = ({
         selectedMonthKey,
         [{ ...rec, amount: roundCents(parsed) }],
         effectiveSplitPctA,
-        currentUserProfile
+        currentUserProfile,
+        {
+          resolveSplitPct: (r) =>
+            resolveExpenseSplit({
+              categoryId: r.category,
+              recurring: r,
+              expenseSplitRules: household?.expenseSplitRules,
+              settings: household?.settings,
+              incomeConfig: household?.incomeConfig,
+              fallbackHouseholdSplitPctA: effectiveSplitPctA,
+            }).splitPctA,
+        }
       );
       if (created > 0) {
         onAfterTransactionCreated?.();

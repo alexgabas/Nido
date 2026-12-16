@@ -15,6 +15,7 @@ import {
   type CalendarDayEvent,
 } from '../../domain/calendar';
 import { hexToRgba, resolveCategoryColor } from '../../domain/categoryPalette';
+import { resolveExpenseSplit } from '../../domain/expenseSplitRules';
 import { formatDateES, formatEUR, getTodayLocalISO } from '../../domain/finance';
 import type {
   ExpensePrefill,
@@ -51,7 +52,7 @@ export const MonthlyCalendarSection: React.FC<MonthlyCalendarSectionProps> = ({
   onEditTransaction,
   onOpenColorModal,
 }) => {
-  const { categoryRegistry } = useNido();
+  const { household, categoryRegistry } = useNido();
   const todayISO = getTodayLocalISO();
   const customColors = categoryRegistry.colorsMap;
 
@@ -75,6 +76,14 @@ export const MonthlyCalendarSection: React.FC<MonthlyCalendarSectionProps> = ({
 
   const buildPlannedPrefill = (ev: CalendarDayEvent): ExpensePrefill => {
     const rec = ev.recurring;
+    const resolvedSplit = resolveExpenseSplit({
+      categoryId: ev.category,
+      recurring: rec ?? null,
+      expenseSplitRules: household?.expenseSplitRules,
+      settings: household?.settings,
+      incomeConfig: household?.incomeConfig,
+      fallbackHouseholdSplitPctA: effectiveSplitPctA,
+    });
     return {
       amount: ev.amount > 0 ? String(ev.amount) : '',
       concept: ev.concept,
@@ -82,10 +91,7 @@ export const MonthlyCalendarSection: React.FC<MonthlyCalendarSectionProps> = ({
       date: ev.date,
       recurringId: rec?.id ?? null,
       paidBy: rec?.paidByDefault,
-      splitPctA:
-        rec && rec.splitOverride !== null && rec.splitOverride !== undefined
-          ? rec.splitOverride
-          : effectiveSplitPctA,
+      splitPctA: resolvedSplit.splitPctA,
       notes: 'Registrado desde previsión mensual',
     };
   };

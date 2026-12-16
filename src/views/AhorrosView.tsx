@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  ArrowDown,
   ArrowDownCircle,
+  ArrowUp,
   ArrowUpCircle,
   Calendar,
   Download,
@@ -18,7 +20,9 @@ import {
 import { DonutChart } from '../components/Charts';
 import { MonthlyContributionsCard } from '../components/ahorros/MonthlyContributionsCard';
 import { MonthlySavingsPlanSection } from '../components/ahorros/MonthlySavingsPlanSection';
+import { SavingsAccountCard } from '../components/ahorros/SavingsAccountCard';
 import { useNido } from '../context/NidoContext';
+import { computeSavingsAccountState } from '../domain/accountBalances';
 import { downloadTextFile, generateSpanishCSV } from '../domain/backup';
 import { mergeMonthlyAndCustomBudgetLimits } from '../domain/categories';
 import { computeCommonAccountRadar } from '../domain/commonAccountRadar';
@@ -45,6 +49,7 @@ import {
 import { toUserFriendlyErrorMessage } from '../services/firebase';
 import { loadAndExportNidoPDF } from '../services/pdfExportLoader';
 import type {
+  AccountSameDayPolicy,
   GoalType,
   MonthlyBudget,
   SavingsGoal,
@@ -65,6 +70,8 @@ export const AhorrosView: React.FC = () => {
     goals,
     goalsLoaded,
     goalMovements,
+    accountMovements,
+    openContributionModal,
     savingsPlans,
     savingsPlansLoading,
     savingsPlansError,
@@ -75,6 +82,8 @@ export const AhorrosView: React.FC = () => {
     categoryRegistry,
     setActiveTab,
     setSelectedMonthKey,
+    pendingSavingsMovementFocusId,
+    clearPendingSavingsMovementFocus,
     repo,
     showToast,
   } = useNido();
@@ -141,16 +150,57 @@ export const AhorrosView: React.FC = () => {
 
   const activeGoals = useMemo(() => goals.filter((g) => !g.archived), [goals]);
   const archivedGoals = useMemo(() => goals.filter((g) => g.archived), [goals]);
+  const closedMonthKeys = useMemo(
+    () => new Set(monthClosures.map((c) => c.monthKey)),
+    [monthClosures]
+  );
+
+  const memberLabel = (uid: string) =>
+    members.find((mb) => mb.uid === uid)?.displayName?.split(' ')[0] || uid;
+
+  const savingsAccountState = useMemo(
+    () =>
+      computeSavingsAccountState({
+        openingBalance: household?.savingsAccountOpeningBalance ?? null,
+        accountMovements,
+        goals,
+        goalMovements,
+        habitualPlan: household?.habitualSavingsPlan ?? null,
+        savingsPlans,
+        monthKey: planMonthKey,
+        todayISO,
+        memberAUid: memberA?.uid || '',
+        memberBUid: memberB?.uid || '',
+      }),
+    [
+      household?.savingsAccountOpeningBalance,
+      accountMovements,
+      goals,
+      goalMovements,
+      household?.habitualSavingsPlan,
+      savingsPlans,
+      planMonthKey,
+      todayISO,
+      memberA?.uid,
+      memberB?.uid,
+    ]
+  );
+
+  const isSavingsAccountActive = savingsAccountState.isConfigured;
 
   const goalsProgress = useMemo(
     () => activeGoals.map((g) => computeGoalProgress(g, goalMovements, todayISO)),
     [activeGoals, goalMovements, todayISO]
   );
 
-  const totalSaved = useMemo(
-    () => roundCents(goalsProgress.reduce((s, p) => s + p.savedAmount, 0)),
-    [goalsProgress]
-  );
+  // Cuando la Cuenta de ahorro única está activa, el total ahorrado es SIEMPRE su saldo registrado
+  // (nunca el saldo + la suma de metas).
+  const totalSaved = useMemo(() => {
+    if (isSavingsAccountActive && savingsAccountState.registeredBalance !== null) {
+      return savingsAccountState.registeredBalance;
+    }
+    return roundCents(goalsProgress.reduce((s, p) => s + p.savedAmount, 0));
+  }, [isSavingsAccountActive, savingsAccountState.registeredBalance, goalsProgress]);
 
   const totalTarget = useMemo(
     () => roundCents(activeGoals.reduce((s, g) => s + Math.max(0, Number(g.targetAmount) || 0), 0)),
@@ -208,6 +258,9 @@ export const AhorrosView: React.FC = () => {
         budget: planMonthBudget,
         plannedCommonCategoryIds: household?.commonAccountPlannedCategories ?? [],
         categoryRegistry,
+        expenseSplitRules: household?.expenseSplitRules ?? null,
+        settings: household?.settings ?? null,
+        incomeConfig: household?.incomeConfig ?? null,
       }),
     [
       planMonthKey,
@@ -217,6 +270,9 @@ export const AhorrosView: React.FC = () => {
       todayISO,
       household?.commonAccountManualBalance,
       household?.commonAccountPlannedCategories,
+      household?.expenseSplitRules,
+      household?.settings,
+      household?.incomeConfig,
       planMonthBudget,
       categoryRegistry,
     ]
@@ -230,6 +286,8 @@ export const AhorrosView: React.FC = () => {
         savingsEvaluation: planEvaluation,
         effectiveSplitPctA,
         goalMovements,
+        accountMovements,
+        isSavingsAccountActive,
         memberAUid: memberA?.uid || '',
         memberBUid: memberB?.uid || '',
       }),
@@ -239,6 +297,8 @@ export const AhorrosView: React.FC = () => {
       planEvaluation,
       effectiveSplitPctA,
       goalMovements,
+      accountMovements,
+      isSavingsAccountActive,
       memberA?.uid,
       memberB?.uid,
     ]
@@ -278,20 +338,111 @@ export const AhorrosView: React.FC = () => {
   const emergency6x = useMemo(() => computeEmergencyTarget(recurring, 6), [recurring]);
   const emergencyGoal = activeGoals.find((g) => g.type === 'emergencia') ?? null;
 
-  const memberShares = useMemo(
-    () => computeSavingsByMember(goalMovements, memberA, memberB, effectiveSplitPctA),
-    [goalMovements, memberA, memberB, effectiveSplitPctA]
-  );
+  const memberShares = useMemo(() => {
+    if (isSavingsAccountActive) {
+      const syntheticMovs = savingsAccountState.movementsSinceReference.map((m) => ({
+        id: m.id,
+        goalId: 'savings_account',
+        amount: m.kind === 'aportacion' ? m.amount : -m.amount,
+        by: m.contributorUid,
+        date: m.date,
+        note: m.note,
+        createdAt: m.createdAt,
+      }));
+      return computeSavingsByMember(syntheticMovs, memberA, memberB, effectiveSplitPctA);
+    }
+    return computeSavingsByMember(goalMovements, memberA, memberB, effectiveSplitPctA);
+  }, [
+    isSavingsAccountActive,
+    savingsAccountState.movementsSinceReference,
+    goalMovements,
+    memberA,
+    memberB,
+    effectiveSplitPctA,
+  ]);
 
-  const donutSlices = useMemo(
-    () =>
-      goalsProgress.map((gp) => ({
-        label: gp.goal.name,
-        value: gp.savedAmount,
-        color: gp.goal.color || '#0E5A64',
-      })),
-    [goalsProgress]
-  );
+  const donutSlices = useMemo(() => {
+    if (isSavingsAccountActive) {
+      const slices = savingsAccountState.goalAllocations.map((ga) => ({
+        label: ga.goal.name,
+        value: ga.allocatedAmount,
+        color: ga.goal.color || '#0E5A64',
+      }));
+      if (savingsAccountState.unassignedSavings > 0) {
+        slices.push({
+          label: 'Ahorro sin asignar',
+          value: savingsAccountState.unassignedSavings,
+          color: '#64748B',
+        });
+      }
+      return slices;
+    }
+    return goalsProgress.map((gp) => ({
+      label: gp.goal.name,
+      value: gp.savedAmount,
+      color: gp.goal.color || '#0E5A64',
+    }));
+  }, [
+    isSavingsAccountActive,
+    savingsAccountState.goalAllocations,
+    savingsAccountState.unassignedSavings,
+    goalsProgress,
+  ]);
+
+  const handleSaveSavingsOpeningBalance = async (
+    opening: { amount: number; referenceDate: string; sameDayPolicy: AccountSameDayPolicy } | null
+  ) => {
+    if (!householdId || !currentUserProfile) return;
+    try {
+      await repo.saveSavingsAccountOpeningBalance(householdId, opening, currentUserProfile);
+      showToast(
+        opening === null
+          ? 'Cuenta de ahorro única desactivada (histórico conservado)'
+          : 'Cuenta de ahorro activada con tu saldo inicial'
+      );
+    } catch (err) {
+      const msg = toUserFriendlyErrorMessage(
+        err,
+        'No se pudo guardar el saldo inicial de la Cuenta de ahorro.'
+      );
+      showToast(msg);
+      throw new Error(msg);
+    }
+  };
+
+  const handleDeleteSavingsAccountMovement = async (movementId: string) => {
+    if (!householdId || !currentUserProfile) {
+      throw new Error('No se ha encontrado un hogar activo.');
+    }
+    await repo.deleteAccountMovement(householdId, movementId, currentUserProfile);
+    showToast('Movimiento eliminado');
+  };
+
+  const handleMoveGoalPriority = async (goalId: string, direction: 'up' | 'down') => {
+    if (!householdId || !currentUserProfile) return;
+    const currentOrder = savingsAccountState.goalAllocations.map((ga) => ga.goal.id);
+    const idx = currentOrder.indexOf(goalId);
+    if (idx < 0) return;
+    const nextIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (nextIdx < 0 || nextIdx >= currentOrder.length) return;
+    const reordered = [...currentOrder];
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(nextIdx, 0, moved);
+    const currentMonthlyAmount = household?.habitualSavingsPlan?.monthlyAmount ?? 0;
+    try {
+      await repo.saveHabitualSavingsPlan(
+        householdId,
+        {
+          monthlyAmount: currentMonthlyAmount,
+          priorityGoalIds: reordered,
+        },
+        currentUserProfile
+      );
+      showToast('Orden de prioridad actualizado (sin cambiar el saldo ni los movimientos)');
+    } catch (err) {
+      showToast(toUserFriendlyErrorMessage(err, 'No se pudo actualizar la prioridad.'));
+    }
+  };
 
   const openMovementModal = (
     goal: SavingsGoal,
@@ -300,6 +451,14 @@ export const AhorrosView: React.FC = () => {
     initialNote = '',
     initialDate = todayISO
   ) => {
+    if (isSavingsAccountActive) {
+      openContributionModal({
+        initialDestination: 'ahorro',
+        initialKind: direction === 'withdraw' ? 'retirada' : 'aportacion',
+        initialDate,
+      });
+      return;
+    }
     setMoveGoal(goal);
     setMoveDirection(direction);
     setMoveAmount(initialAmount);
@@ -316,6 +475,14 @@ export const AhorrosView: React.FC = () => {
     const safeDay = String(Math.min(28, Number(todayISO.slice(8, 10)) || 1)).padStart(2, '0');
     const targetDate =
       targetMonthKey === currentMonthKey ? todayISO : `${targetMonthKey}-${safeDay}`;
+    if (isSavingsAccountActive) {
+      openContributionModal({
+        initialDestination: 'ahorro',
+        initialKind: 'aportacion',
+        initialDate: targetDate,
+      });
+      return;
+    }
     openMovementModal(
       goal,
       'add',
@@ -655,11 +822,8 @@ export const AhorrosView: React.FC = () => {
     </div>
   );
 
-  // ─── MODO SENCILLO: SOLO TOTAL + TARJETAS DE METAS CON APORTAR / RETIRAR ────
+  // ─── MODO SENCILLO: CUENTA DE AHORRO + METAS ───────────────────────────────
   if (uiMode === 'sencillo') {
-    const overallBarPct =
-      totalTarget > 0 ? Math.min(100, Math.round((totalSaved / totalTarget) * 100)) : 0;
-
     return (
       <div className="space-y-5 max-w-2xl mx-auto">
         <header className="space-y-1">
@@ -684,35 +848,34 @@ export const AhorrosView: React.FC = () => {
           </div>
         )}
 
-        {/* Total savings summary card (no donut, no %) */}
-        <section className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-3">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                Total ahorrado juntos
-              </p>
-              <p className="font-display text-3xl font-bold tabular-nums text-[#15803D] dark:text-[#4ADE80] mt-0.5">
-                {formatEUR(totalSaved)}
-              </p>
-            </div>
-            <span className="w-12 h-12 rounded-2xl bg-[#15803D]/12 text-[#15803D] dark:text-[#4ADE80] flex items-center justify-center shrink-0">
-              <PiggyBank className="w-6 h-6" />
-            </span>
-          </div>
-          {totalTarget > 0 && (
-            <div className="space-y-1.5">
-              <div className="h-3 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-[#15803D] dark:bg-[#4ADE80] transition-all duration-500"
-                  style={{ width: `${overallBarPct}%` }}
-                />
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                Objetivo total: {formatEUR(totalTarget)}
-              </p>
-            </div>
-          )}
-        </section>
+        {/* Cuenta de ahorro compartida (un saldo real y varias metas por prioridad) */}
+        <SavingsAccountCard
+          state={savingsAccountState}
+          plannedMonthAmount={planEvaluation.targetAmount}
+          monthLabel={formatMonthLabelES(planMonthKey)}
+          uiMode="sencillo"
+          shortNameA={shortNameA}
+          shortNameB={shortNameB}
+          hasPartner={hasPartner}
+          goals={goals}
+          goalMovements={goalMovements}
+          accountMovements={accountMovements}
+          habitualPlan={household?.habitualSavingsPlan}
+          savingsPlans={savingsPlans}
+          closedMonthKeys={closedMonthKeys}
+          memberLabel={memberLabel}
+          onSaveOpeningBalance={handleSaveSavingsOpeningBalance}
+          onEditAccountMovement={(movement) =>
+            openContributionModal({ editingMovement: movement })
+          }
+          onDeleteAccountMovement={handleDeleteSavingsAccountMovement}
+          onOpenDeposit={() =>
+            openContributionModal({ initialDestination: 'ahorro', initialKind: 'aportacion' })
+          }
+          onOpenWithdraw={() =>
+            openContributionModal({ initialDestination: 'ahorro', initialKind: 'retirada' })
+          }
+        />
 
         {/* Cuánto pone cada uno (gastos de Cuenta común y ahorro separados) */}
         <MonthlyContributionsCard
@@ -723,6 +886,9 @@ export const AhorrosView: React.FC = () => {
           uiMode="sencillo"
           onOpenMensual={handleOpenMensualFromContributions}
           onOpenPlanEditor={handleOpenPlanEditorFromHeader}
+          onOpenContributionModal={(dest) =>
+            openContributionModal({ initialDestination: dest, initialKind: 'aportacion' })
+          }
         />
 
         {/* Plan de ahorro mensual (Modo Sencillo) */}
@@ -777,12 +943,91 @@ export const AhorrosView: React.FC = () => {
         )}
 
         {/* Goal Cards */}
-        {goalsProgress.length === 0 ? (
+        {activeGoals.length === 0 ? (
           <div className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-8 text-center space-y-2">
             <p className="text-base font-bold">No tenéis metas de ahorro todavía</p>
             <p className="text-sm text-slate-600 dark:text-slate-300">
               Para crear o editar una meta, cambia al Modo Avanzado desde tu foto de perfil arriba a la derecha.
             </p>
+          </div>
+        ) : isSavingsAccountActive ? (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-600 dark:text-slate-300 px-1">
+              Asignación automática del saldo de vuestra Cuenta de ahorro según el orden de
+              prioridad (no crea movimientos nuevos).
+            </p>
+            {savingsAccountState.goalAllocations.map((ga) => (
+              <article
+                key={ga.goal.id}
+                data-testid={`goal-card-${ga.goal.id}`}
+                className="rounded-3xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                        #{ga.priority + 1}
+                      </span>
+                      <h2 className="font-display text-lg font-bold">{ga.goal.name}</h2>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {ga.isCompleted
+                        ? 'Cubierta con el saldo actual'
+                        : ga.remainingToTarget > 0
+                          ? `Faltan ${formatEUR(ga.remainingToTarget)} para completar`
+                          : GOAL_TYPE_LABELS[ga.goal.type]}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p
+                      data-testid={`goal-allocated-${ga.goal.id}`}
+                      className="font-display text-xl font-bold tabular-nums text-[#0F1F24] dark:text-[#F0F5F6]"
+                    >
+                      {formatEUR(ga.allocatedAmount)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Asignado con el saldo
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="h-3.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all duration-700 ease-out"
+                      style={{
+                        width: `${ga.pct}%`,
+                        backgroundColor: ga.isCompleted ? '#15803D' : ga.goal.color || '#0E5A64',
+                      }}
+                    />
+                  </div>
+                  {ga.hasTargetAmount && (
+                    <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      {formatEUR(ga.allocatedAmount)} / {formatEUR(ga.targetAmount)}
+                    </p>
+                  )}
+                </div>
+              </article>
+            ))}
+
+            {savingsAccountState.unassignedSavings > 0 && (
+              <article
+                data-testid="unassigned-savings-card"
+                className="rounded-3xl bg-[#0E5A64]/6 dark:bg-[#2AA1AE]/12 border border-[#0E5A64]/25 p-5 flex items-center justify-between gap-3"
+              >
+                <div>
+                  <h2 className="font-display text-base font-bold text-[#0E5A64] dark:text-[#5EEAD4]">
+                    Ahorro sin asignar
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-300">
+                    Todas vuestras metas activas están cubiertas con el saldo actual.
+                  </p>
+                </div>
+                <p className="font-display text-xl font-bold tabular-nums text-[#0E5A64] dark:text-[#5EEAD4] shrink-0">
+                  {formatEUR(savingsAccountState.unassignedSavings)}
+                </p>
+              </article>
+            )}
           </div>
         ) : (
           <div className="space-y-4">
@@ -1018,6 +1263,37 @@ export const AhorrosView: React.FC = () => {
         </div>
       )}
 
+      {/* Cuenta de ahorro compartida (Avanzado: saldo único, movimientos y autoría) */}
+      <SavingsAccountCard
+        state={savingsAccountState}
+        plannedMonthAmount={planEvaluation.targetAmount}
+        monthLabel={formatMonthLabelES(planMonthKey)}
+        uiMode="avanzado"
+        shortNameA={shortNameA}
+        shortNameB={shortNameB}
+        hasPartner={hasPartner}
+        goals={goals}
+        goalMovements={goalMovements}
+        accountMovements={accountMovements}
+        habitualPlan={household?.habitualSavingsPlan}
+        savingsPlans={savingsPlans}
+        closedMonthKeys={closedMonthKeys}
+        memberLabel={memberLabel}
+        onSaveOpeningBalance={handleSaveSavingsOpeningBalance}
+        onEditAccountMovement={(movement) =>
+          openContributionModal({ editingMovement: movement })
+        }
+        onDeleteAccountMovement={handleDeleteSavingsAccountMovement}
+        onOpenDeposit={() =>
+          openContributionModal({ initialDestination: 'ahorro', initialKind: 'aportacion' })
+        }
+        onOpenWithdraw={() =>
+          openContributionModal({ initialDestination: 'ahorro', initialKind: 'retirada' })
+        }
+        focusMovementId={pendingSavingsMovementFocusId}
+        onClearFocusMovementId={clearPendingSavingsMovementFocus}
+      />
+
       {/* Cuánto pone cada uno este mes (gastos Cuenta común vs ahorro separados) */}
       <MonthlyContributionsCard
         contributions={monthlyContributions}
@@ -1027,6 +1303,9 @@ export const AhorrosView: React.FC = () => {
         uiMode="avanzado"
         onOpenMensual={handleOpenMensualFromContributions}
         onOpenPlanEditor={handleOpenPlanEditorFromHeader}
+        onOpenContributionModal={(dest) =>
+          openContributionModal({ initialDestination: dest, initialKind: 'aportacion' })
+        }
       />
 
       {/* Plan de ahorro mensual y plan habitual (arriba para abrirse siempre a la vista) */}
@@ -1159,12 +1438,139 @@ export const AhorrosView: React.FC = () => {
 
 
       {/* Goal Cards */}
-      {goalsProgress.length === 0 ? (
+      {activeGoals.length === 0 ? (
         <div className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-8 text-center space-y-2">
           <p className="text-sm font-semibold">Todavía no tenéis metas de ahorro</p>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             Crea una meta para el colchón de emergencia o vuestro próximo viaje.
           </p>
+        </div>
+      ) : isSavingsAccountActive ? (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Las metas se llenan por orden de prioridad con el saldo disponible de la Cuenta de
+              ahorro ({formatEUR(totalSaved)}). Cambiar el orden redistribuye la vista actual sin
+              modificar el saldo ni crear movimientos.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {savingsAccountState.goalAllocations.map((ga, idx) => (
+              <article
+                key={ga.goal.id}
+                data-testid={`goal-card-${ga.goal.id}`}
+                className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-4"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <h3 className="font-display text-lg font-bold flex items-center gap-2 flex-wrap">
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-300">
+                        #{ga.priority + 1}
+                      </span>
+                      <span>{ga.goal.name}</span>
+                      {ga.isCompleted && (
+                        <span className="text-xs font-semibold text-[#15803D] dark:text-[#4ADE80]">
+                          · Cubierta
+                        </span>
+                      )}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {GOAL_TYPE_LABELS[ga.goal.type]}
+                      {ga.goal.targetDate ? ` · Objetivo ${formatDateES(ga.goal.targetDate)}` : ''}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      aria-label={`Subir prioridad de ${ga.goal.name}`}
+                      onClick={() => void handleMoveGoalPriority(ga.goal.id, 'up')}
+                      className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30"
+                    >
+                      <ArrowUp className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === savingsAccountState.goalAllocations.length - 1}
+                      aria-label={`Bajar prioridad de ${ga.goal.name}`}
+                      onClick={() => void handleMoveGoalPriority(ga.goal.id, 'down')}
+                      className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30"
+                    >
+                      <ArrowDown className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Editar meta ${ga.goal.name}`}
+                      onClick={() => openGoalEditor(ga.goal)}
+                      className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Archivar o eliminar meta ${ga.goal.name}`}
+                      onClick={() => setDeleteGoalTarget(ga.goal)}
+                      className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-400 hover:text-[#B42318] dark:hover:text-[#FCA5A5]"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span
+                      data-testid={`goal-allocated-${ga.goal.id}`}
+                      className="font-display text-2xl font-bold tabular-nums"
+                    >
+                      {formatEUR(ga.allocatedAmount)}
+                    </span>
+                    <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      de {formatEUR(ga.targetAmount)} ({formatPctES(ga.pct)})
+                    </span>
+                  </div>
+                  <div className="h-3 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all duration-700 ease-out"
+                      style={{
+                        width: `${ga.pct}%`,
+                        backgroundColor: ga.isCompleted ? '#15803D' : ga.goal.color || '#0E5A64',
+                      }}
+                    />
+                  </div>
+                  {ga.remainingToTarget > 0 ? (
+                    <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                      Asignado con el saldo actual · Faltan {formatEUR(ga.remainingToTarget)}
+                    </p>
+                  ) : (
+                    <p className="text-xs font-semibold text-[#15803D] dark:text-[#4ADE80]">
+                      Asignado con el saldo actual · Objetivo cubierto
+                    </p>
+                  )}
+                </div>
+              </article>
+            ))}
+
+            {savingsAccountState.unassignedSavings > 0 && (
+              <article
+                data-testid="unassigned-savings-card"
+                className="rounded-2xl bg-[#0E5A64]/6 dark:bg-[#2AA1AE]/12 border border-[#0E5A64]/25 p-5 flex flex-col justify-between gap-2"
+              >
+                <div className="space-y-1">
+                  <h3 className="font-display text-lg font-bold text-[#0E5A64] dark:text-[#5EEAD4]">
+                    Ahorro sin asignar
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-300">
+                    Sobrante disponible en la Cuenta de ahorro una vez cubiertas todas las metas
+                    activas.
+                  </p>
+                </div>
+                <p className="font-display text-2xl font-bold tabular-nums text-[#0E5A64] dark:text-[#5EEAD4]">
+                  {formatEUR(savingsAccountState.unassignedSavings)}
+                </p>
+              </article>
+            )}
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1392,11 +1798,20 @@ export const AhorrosView: React.FC = () => {
         </section>
       )}
 
-      {/* Advanced: Recent Goal Movements Table */}
+      {/* Advanced: Recent Goal Movements Table (preserved history when Cuenta de ahorro is active) */}
       <section className="rounded-2xl bg-white dark:bg-[#132025] border border-slate-200 dark:border-slate-800 p-5 space-y-3">
-        <h2 className="font-display text-base font-bold">
-          Historial de movimientos ({goalMovements.length})
-        </h2>
+        <div className="space-y-0.5">
+          <h2 className="font-display text-base font-bold">
+            {isSavingsAccountActive
+              ? `Histórico anterior por metas (${goalMovements.length})`
+              : `Historial de movimientos (${goalMovements.length})`}
+          </h2>
+          {isSavingsAccountActive && (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Conservado como consulta histórica. No se suma al saldo inicial de la Cuenta de ahorro.
+            </p>
+          )}
+        </div>
         {goalMovements.length === 0 ? (
           <p className="text-xs text-slate-500 dark:text-slate-400">
             Todavía no hay aportaciones o retiradas registradas.
